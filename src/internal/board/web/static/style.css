@@ -215,9 +215,11 @@ a { color: inherit; }
   color: var(--muted);
 }
 
+/* separate, not collapse: collapsed tables ignore border-radius. */
 .incidents {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -916,7 +918,7 @@ a.pg:hover { color: var(--text); background: var(--row-hover); }
 .c5 { background: var(--c5-bg); color: var(--c5-fg); }
 
 .side { display: flex; flex-direction: column; gap: 12px; position: sticky; top: 12px; }
-.side-card { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.side-card { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .side-title { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 13px; font-weight: 600; }
 .side-sub { margin-left: auto; color: var(--muted); font-weight: 400; font-size: 12px; }
 .side-sub a { color: inherit; }

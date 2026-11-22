@@ -185,7 +185,8 @@ type pageData struct {
 	PageLinks             []pageLink
 	SizeOptions           []sizeOption
 
-	OnCall     *onCallView     // sidebar; nil = not available
+	OnCall     *onCallView     // sidebar (tests; the page loads it from OnCallURL)
+	OnCallURL  string          // GET /oncall for this page; empty = no sidebar
 	TeamPicker *teamPickerView // header team list; nil = no picker
 }
 

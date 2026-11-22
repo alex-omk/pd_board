@@ -130,7 +130,14 @@ func (c *OnCallCache) findSources(ctx context.Context, teamIDs []string) ([]onCa
 		}
 	}
 
-	eps, epErr := c.f.ListEscalationPolicies(ctx, teamIDs)
+	// Policies and tagged schedules are independent: ask at the same time.
+	var eps []pagerduty.EscalationPolicy
+	var tagged []pagerduty.Schedule
+	var epErr, tagErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { eps, epErr = c.f.ListEscalationPolicies(ctx, teamIDs) })
+	wg.Go(func() { tagged, tagErr = c.f.ListSchedules(ctx, teamIDs) })
+	wg.Wait()
 	var viaServices int
 	if len(eps) == 0 && len(teamIDs) > 0 {
 		svcs, err := c.f.ListServices(ctx, teamIDs)
@@ -154,7 +161,6 @@ func (c *OnCallCache) findSources(ctx context.Context, teamIDs []string) ([]onCa
 			}
 		}
 	}
-	tagged, tagErr := c.f.ListSchedules(ctx, teamIDs)
 	for _, s := range tagged {
 		addSchedule(s.ID, cmpOr(s.Name, s.Summary), s.HTMLURL)
 	}
@@ -387,9 +393,18 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 		v.NextURL = withParam(base, "cal", next.Format("2006-01"))
 	}
 
-	// Now and next: one cached window starting at the current minute bucket.
+	// Now/next (a window from the current cache bucket) and the month are
+	// independent: fetch both at once.
 	from := now.Truncate(onCallTTL)
-	upcoming, err := s.OnCall.OnCalls(ctx, sel, from, from.Add(nextWindow))
+	var upcoming, month []pagerduty.OnCall
+	var monthErr error
+	inRange := !first.After(now.Add(onCallAhead))
+	var wg sync.WaitGroup
+	if inRange {
+		wg.Go(func() { month, monthErr = s.OnCall.OnCalls(ctx, sel, first, next) })
+	}
+	upcoming, err = s.OnCall.OnCalls(ctx, sel, from, from.Add(nextWindow))
+	wg.Wait()
 	if err != nil {
 		s.Log.Warn("load on-calls", "source", sel.ID, "err", err)
 		v.Error = onCallError(err)
@@ -425,14 +440,13 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 	}
 
 	// Calendar: the month's shifts, lowest level only.
-	if first.After(now.Add(onCallAhead)) {
+	if !inRange {
 		v.Error = "PagerDuty shows on-call up to 90 days ahead."
 		return v
 	}
-	month, err := s.OnCall.OnCalls(ctx, sel, first, next)
-	if err != nil {
-		s.Log.Warn("load on-call month", "source", sel.ID, "err", err)
-		v.Error = onCallError(err)
+	if monthErr != nil {
+		s.Log.Warn("load on-call month", "source", sel.ID, "err", monthErr)
+		v.Error = onCallError(monthErr)
 		return v
 	}
 	month = lowestLevel(month)

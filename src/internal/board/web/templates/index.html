@@ -91,7 +91,7 @@
   </span>
 </div>
 
-<div class="layout{{if .OnCall}} with-side{{end}}">
+<div class="layout{{if .OnCallURL}} with-side{{end}}">
 <main>
 {{if .Loading}}
   <p class="empty">{{if .Err}}No data yet.{{else}}Loading incidents from PagerDuty…{{end}}</p>
@@ -170,7 +170,11 @@
   {{end}}
 {{end}}
 </main>
-{{with .OnCall}}{{template "oncall" .}}{{end}}
+{{if .OnCallURL}}
+<aside class="side" aria-label="On call" data-side-url="{{.OnCallURL}}">
+  <section class="side-card"><h2 class="side-title">{{template "icon-phone"}}On call</h2><p class="side-note">Loading…</p></section>
+</aside>
+{{end}}
 </div>
 
 <dialog id="incident-dialog" class="dialog" aria-labelledby="incident-title">

@@ -624,6 +624,22 @@
     }
   } catch {}
 
+  // The on-call sidebar loads after the page so it never delays the table.
+  const side = document.querySelector("aside[data-side-url]");
+  if (side) {
+    fetch(side.dataset.sideUrl, { headers: { Accept: "text/html" } })
+      .then((res) => (res.ok ? res.text() : Promise.reject(new Error("HTTP " + res.status))))
+      .then((html) => {
+        const tpl = document.createElement("template");
+        tpl.innerHTML = html.trim();
+        if (tpl.content.firstElementChild) side.replaceWith(tpl.content.firstElementChild);
+      })
+      .catch(() => {
+        const note = side.querySelector(".side-note");
+        if (note) note.textContent = "Couldn't load on-call.";
+      });
+  }
+
   // Rows per page and the on-call schedule: each option's value is the URL to open.
   document.addEventListener("change", (e) => {
     if (e.target.matches("select.page-size, select.cal-schedule")) location.href = e.target.value;

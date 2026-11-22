@@ -166,6 +166,7 @@ var routes = []struct {
 	{"POST /groups/{id}/delete", func(s *Server) http.HandlerFunc { return s.handleGroupDelete }},
 	{"POST /settings/timezone", func(s *Server) http.HandlerFunc { return s.handleTimeZone }},
 	{"POST /settings/teams", func(s *Server) http.HandlerFunc { return s.handleTeams }},
+	{"GET /oncall", func(s *Server) http.HandlerFunc { return s.handleOnCall }},
 }
 
 var routeMux = func() *http.ServeMux {
@@ -236,18 +237,48 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	loc, auto := s.location(r, st)
-	sel, picker := s.teams(r.Context(), st)
+	// The picker's team list and the incident poll don't depend on each
+	// other: fetch them at the same time. The on-call sidebar is loaded by
+	// the page afterwards (GET /oncall), so it never delays the table.
+	sel, _ := s.teamSelection(r.Context(), st)
+	var picker *teamPickerView
+	var wg sync.WaitGroup
+	wg.Go(func() { picker = s.teamPicker(r.Context(), sel) })
 	s.Snapshots.Want(r.Context(), s.userKey(r), sel.IDs)
+	wg.Wait()
 	data := buildPage(forTeams(s.Snapshots.Snapshot(), sel.IDs), gl, q, s.Snapshots.Interval(), loc, s.now())
 	data.TeamPicker = picker
 	data.TZAuto = auto
-	data.OnCall = s.buildOnCall(r.Context(), st, q, data.Self, loc, s.now(), sel.IDs)
+	if s.OnCall != nil {
+		oq := url.Values{"base": {data.Self}}
+		for _, k := range []string{"cal", "sched"} {
+			if v := q.Get(k); v != "" {
+				oq.Set(k, v)
+			}
+		}
+		data.OnCallURL = "/oncall?" + oq.Encode()
+	}
 	data.ActionsEnabled = s.Actions != nil
 	if s.UserName != nil {
 		data.User = s.UserName(r)
 	}
 	data.Theme = theme.FromRequest(r)
 	s.render(w, http.StatusOK, "index.html", data)
+}
+
+// handleOnCall renders the on-call sidebar for the page in ?base= (links
+// keep that page) with its ?cal= and ?sched=.
+func (s *Server) handleOnCall(w http.ResponseWriter, r *http.Request) {
+	st := s.Settings(r)
+	q := r.URL.Query()
+	loc, _ := s.location(r, st)
+	sel, _ := s.teamSelection(r.Context(), st)
+	v := s.buildOnCall(r.Context(), st, q, safeBack(q.Get("base")), loc, s.now(), sel.IDs)
+	if v == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.render(w, http.StatusOK, "oncall", v)
 }
 
 // tzCookie is set by /static/theme.js to the browser's IANA time zone.
@@ -341,7 +372,7 @@ func (s *Server) handleGroupPreview(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Couldn't load your groups"})
 		return
 	}
-	sel, _ := s.teams(r.Context(), st)
+	sel, _ := s.teamSelection(r.Context(), st)
 	s.Snapshots.Want(r.Context(), s.userKey(r), sel.IDs)
 	if i := slices.IndexFunc(gl, func(g groups.Group) bool { return g.ID == id }); i >= 0 {
 		gl[i] = draft

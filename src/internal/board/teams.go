@@ -97,63 +97,85 @@ type teamOption struct {
 	Selected bool
 }
 
-// teams resolves the user's choice ("" = their own teams, else all).
-func (s *Server) teams(ctx context.Context, st Settings) (teamSelection, *teamPickerView) {
+// teamSelection resolves the user's choice ("" = their own teams, else
+// all). It needs only the user's own teams (cached), not the full list, so
+// the incident poll can start while the list for the picker loads.
+func (s *Server) teamSelection(ctx context.Context, st Settings) (teamSelection, []pagerduty.Team) {
 	if s.Teams == nil {
 		return teamSelection{Mode: "all"}, nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onCallTimeout)
-	defer cancel()
 	choice, err := st.Teams()
 	if err != nil {
 		s.Log.Error("load team choice", "err", err)
 	}
-	all, err := s.Teams.All(ctx)
+	switch {
+	case choice == "all":
+		return teamSelection{Mode: "all", Label: "All teams"}, nil
+	case choice != "" && choice != "mine":
+		return teamSelection{IDs: strings.Split(choice, ","), Mode: "custom"}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onCallTimeout)
+	defer cancel()
+	mine := s.Teams.Mine(ctx)
+	if len(mine) == 0 {
+		return teamSelection{Mode: "all", Label: "All teams"}, nil
+	}
+	ids := make([]string, 0, len(mine))
+	for _, t := range mine {
+		ids = append(ids, t.ID)
+	}
+	return teamSelection{IDs: ids, Mode: "mine", Label: "My teams"}, mine
+}
+
+// teamPicker builds the header list for the selection: every team the
+// credential sees, own teams first.
+func (s *Server) teamPicker(ctx context.Context, sel teamSelection) *teamPickerView {
+	if s.Teams == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onCallTimeout)
+	defer cancel()
+	var all, mine []pagerduty.Team
+	var allErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { all, allErr = s.Teams.All(ctx) })
+	wg.Go(func() { mine = s.Teams.Mine(ctx) })
+	wg.Wait()
+
 	view := &teamPickerView{}
-	if err != nil {
-		s.Log.Warn("load teams", "err", err)
+	if allErr != nil {
+		s.Log.Warn("load teams", "err", allErr)
 		view.Error = "Couldn't load teams from PagerDuty."
-		if pdStatus(err) == http.StatusForbidden || pdStatus(err) == http.StatusUnauthorized {
+		if st := pdStatus(allErr); st == http.StatusForbidden || st == http.StatusUnauthorized {
 			view.Error = "This sign-in can't list teams (a PagerDuty app needs the teams.read scope)."
 		}
 	}
-	mine := s.Teams.Mine(ctx)
 	mineIDs := make([]string, 0, len(mine))
 	for _, t := range mine {
 		mineIDs = append(mineIDs, t.ID)
 	}
-	// Teams the user belongs to but the list didn't return (no teams.read).
 	names := map[string]string{}
 	for _, t := range all {
 		names[t.ID] = t.Name
 	}
-	for _, t := range mine {
+	for _, t := range mine { // own teams the list didn't return (no teams.read)
 		if _, ok := names[t.ID]; !ok {
 			all = append(all, t)
 			names[t.ID] = t.Name
 		}
 	}
-
-	sel := teamSelection{Mode: "all", Label: "All teams"}
-	switch {
-	case choice == "mine" || (choice == "" && len(mineIDs) > 0):
-		if len(mineIDs) > 0 {
-			sel = teamSelection{IDs: mineIDs, Mode: "mine", Label: "My teams"}
-		}
-	case choice != "" && choice != "all":
-		ids := strings.Split(choice, ",")
+	label := sel.Label
+	if sel.Mode == "custom" {
 		var labels []string
-		for _, id := range ids {
+		for _, id := range sel.IDs {
 			labels = append(labels, cmpOr(names[id], id))
 		}
-		label := strings.Join(labels[:min(2, len(labels))], ", ")
+		label = strings.Join(labels[:min(2, len(labels))], ", ")
 		if len(labels) > 2 {
 			label += " +" + itoa(len(labels)-2)
 		}
-		sel = teamSelection{IDs: ids, Mode: "custom", Label: label}
 	}
-
-	view.Label, view.Mode = sel.Label, sel.Mode
+	view.Label, view.Mode = label, sel.Mode
 	view.HasMine, view.MineCount, view.AllCount = len(mineIDs) > 0, len(mineIDs), len(all)
 	slices.SortFunc(all, func(a, b pagerduty.Team) int {
 		am, bm := slices.Contains(mineIDs, a.ID), slices.Contains(mineIDs, b.ID)
@@ -169,7 +191,7 @@ func (s *Server) teams(ctx context.Context, st Settings) (teamSelection, *teamPi
 		view.Teams = append(view.Teams, teamOption{ID: t.ID, Name: t.Name, Mine: slices.Contains(mineIDs, t.ID),
 			Selected: sel.IDs != nil && slices.Contains(sel.IDs, t.ID)})
 	}
-	return sel, view
+	return view
 }
 
 // forTeams keeps the incidents of the selected teams (all when ids is nil).

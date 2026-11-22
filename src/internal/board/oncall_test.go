@@ -3,8 +3,11 @@ package board
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,26 +20,33 @@ type fakeOnCall struct {
 	schedules []pagerduty.Schedule
 	oncalls   []pagerduty.OnCall
 	err       error
+	mu        sync.Mutex
 	calls     int
 }
 
-func (f *fakeOnCall) ListSchedules(context.Context, []string) ([]pagerduty.Schedule, error) {
+func (f *fakeOnCall) count() {
+	f.mu.Lock()
 	f.calls++
+	f.mu.Unlock()
+}
+
+func (f *fakeOnCall) ListSchedules(context.Context, []string) ([]pagerduty.Schedule, error) {
+	f.count()
 	return f.schedules, f.err
 }
 
 func (f *fakeOnCall) ListEscalationPolicies(context.Context, []string) ([]pagerduty.EscalationPolicy, error) {
-	f.calls++
+	f.count()
 	return f.policies, f.err
 }
 
 func (f *fakeOnCall) ListServices(context.Context, []string) ([]pagerduty.Service, error) {
-	f.calls++
+	f.count()
 	return f.services, f.err
 }
 
 func (f *fakeOnCall) ListOnCalls(_ context.Context, ids, pids []string, since, until time.Time) ([]pagerduty.OnCall, error) {
-	f.calls++
+	f.count()
 	var out []pagerduty.OnCall
 	for _, o := range f.oncalls {
 		bySchedule := len(ids) > 0 && o.Schedule != nil && o.Schedule.ID == ids[0]
@@ -201,5 +211,24 @@ func TestOnCallInterruptedNotCached(t *testing.T) {
 	f.schedules = []pagerduty.Schedule{{ID: "S1", Name: "Primary"}}
 	if got, err := c.Sources(t.Context(), nil); err != nil || len(got) != 1 {
 		t.Errorf("after an interrupted fetch the next call must ask again: %+v %v", got, err)
+	}
+}
+
+// The page only links the sidebar; GET /oncall renders it.
+func TestOnCallLoadedSeparately(t *testing.T) {
+	f := &fakeOnCall{
+		schedules: []pagerduty.Schedule{{ID: "S1", Name: "Primary"}},
+		oncalls:   []pagerduty.OnCall{shift("U1", "Taras Shevchuk", "S1", 1, "2026-11-16T09:00:00Z", "2026-11-30T09:00:00Z")},
+	}
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	srv.OnCall = NewOnCallCache(f, nil)
+	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/?tab=high&cal=2026-11", nil))
+	if !strings.Contains(html, `data-side-url="/oncall?base=`) || !strings.Contains(html, `cal=2026-11`) || f.calls != 0 {
+		i := strings.Index(html, "data-side-url")
+		t.Errorf("page must link the sidebar without asking PagerDuty (%d calls): %.120s", f.calls, html[max(i, 0):])
+	}
+	_, frag := do(srv, httptest.NewRequest(http.MethodGet, "/oncall?base=%2F%3Ftab%3Dhigh&cal=2026-11", nil))
+	if !strings.Contains(frag, `<aside class="side"`) || !strings.Contains(frag, "Taras Shevchuk") || !strings.Contains(frag, `href="/?tab=high&amp;cal=2026-10"`) {
+		t.Errorf("fragment = %.400s", frag)
 	}
 }
