@@ -1,0 +1,95 @@
+package board
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+
+	"pdboard/internal/pagerduty"
+)
+
+// ErrAlreadyResolved is returned when an incident was resolved in PagerDuty
+// before the Acknowledge click reached it.
+var ErrAlreadyResolved = errors.New("Incident is already resolved")
+
+type StatusClient interface {
+	GetIncident(ctx context.Context, id string) (pagerduty.Incident, error)
+	SetIncidentStatus(ctx context.Context, id, status, fromEmail string) (pagerduty.Incident, error)
+}
+
+// IncidentActions acknowledges and resolves incidents in PagerDuty and makes
+// the board reflect it right away instead of waiting for the next poll.
+type IncidentActions struct {
+	client    StatusClient
+	fromEmail string
+	poller    *Poller
+	details   *DetailsCache
+	log       *slog.Logger
+}
+
+func NewIncidentActions(client StatusClient, fromEmail string, poller *Poller, details *DetailsCache, log *slog.Logger) *IncidentActions {
+	return &IncidentActions{client: client, fromEmail: fromEmail, poller: poller, details: details, log: log}
+}
+
+// Acknowledge first reads the incident's current status: since 2025-09-18
+// PagerDuty reopens a resolved incident when it is set to acknowledged, and
+// the board may still show an incident resolved in the last poll interval.
+func (a *IncidentActions) Acknowledge(ctx context.Context, id string) error {
+	current, err := a.client.GetIncident(ctx, id)
+	if err != nil {
+		return err
+	}
+	switch current.Status {
+	case pagerduty.StatusResolved:
+		a.log.Info("acknowledge skipped: incident already resolved", "id", id, "number", current.IncidentNumber)
+		a.removeFromBoard(id)
+		return ErrAlreadyResolved
+	case pagerduty.StatusAcknowledged:
+		a.log.Info("acknowledge skipped: incident already acknowledged", "id", id, "number", current.IncidentNumber)
+		a.updateBoard(current)
+		return nil
+	}
+
+	inc, err := a.client.SetIncidentStatus(ctx, id, pagerduty.StatusAcknowledged, a.fromEmail)
+	if err != nil {
+		return err
+	}
+	a.log.Info("incident acknowledged", "id", id, "number", inc.IncidentNumber)
+	a.updateBoard(inc)
+	return nil
+}
+
+// Resolve resolves an incident. If it is already resolved in PagerDuty there
+// is nothing to do; either way it leaves the board, which shows open incidents.
+func (a *IncidentActions) Resolve(ctx context.Context, id string) error {
+	current, err := a.client.GetIncident(ctx, id)
+	if err != nil {
+		return err
+	}
+	if current.Status == pagerduty.StatusResolved {
+		a.log.Info("resolve skipped: incident already resolved", "id", id, "number", current.IncidentNumber)
+		a.removeFromBoard(id)
+		return nil
+	}
+	inc, err := a.client.SetIncidentStatus(ctx, id, pagerduty.StatusResolved, a.fromEmail)
+	if err != nil {
+		return err
+	}
+	a.log.Info("incident resolved", "id", id, "number", inc.IncidentNumber)
+	a.removeFromBoard(id)
+	return nil
+}
+
+func (a *IncidentActions) updateBoard(inc pagerduty.Incident) {
+	if inc.ID != "" {
+		a.poller.ReplaceIncident(inc)
+		a.details.Invalidate(inc.ID)
+	}
+	a.poller.RefreshSoon()
+}
+
+func (a *IncidentActions) removeFromBoard(id string) {
+	a.poller.RemoveIncident(id)
+	a.details.Invalidate(id)
+	a.poller.RefreshSoon()
+}

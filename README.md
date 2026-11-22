@@ -1,0 +1,210 @@
+# pd_board
+
+Web board for open PagerDuty incidents (Go, stdlib only, Docker).
+
+The backend polls `GET /incidents` (`statuses[]=triggered,acknowledged`, `date_range=all`,
+filtered by `PD_TEAM_IDS`) every `PD_POLL_INTERVAL` and keeps the result in memory;
+the page renders from that cache, so viewers don't spend the PagerDuty rate limit.
+
+Tabs: **All** (open incidents) · **Acknowledged** · **High** · **Low**, then one tab per group.
+Columns: Urgency, Title, Created, Assigned to. Urgency, Created and Assigned to are
+sortable (click the header; `?sort=urgency|created|assignee&dir=asc|desc`, kept across
+tabs and auto-refresh). Default: newest first.
+
+The **Refresh** button in the header fetches from PagerDuty immediately (clicks within
+3s of the last fetch reuse it, so spamming it costs one API call).
+
+Under each title there are row actions:
+
+- **Acknowledge** (triggered incidents) — `PUT /incidents/{id}` with `status=acknowledged`.
+  The button turns into **✓ Acked** without a page reload and the board re-polls
+  PagerDuty right away. Errors from PagerDuty are shown in a toast. Before acknowledging,
+  the board reads the incident's current status: PagerDuty reopens a resolved incident
+  that is set to acknowledged, so an incident resolved since the last poll is left alone
+  ("Incident is already resolved"). Needs a key with
+  write access. With a **user API token** the ack is made as that user; with an
+  account-level key PagerDuty also requires `PD_FROM_EMAIL`.
+- **Resolve** (every open incident) — `PUT /incidents/{id}` with `status=resolved`, after
+  reading the current status (an incident already resolved in PagerDuty is not touched).
+  The row fades out and tab counters go down without a page reload; errors are shown
+  in a toast. Same key requirements as Acknowledge.
+- **Multi-select**: checkboxes in the first column (the header one selects the whole
+  tab). A bar floating at the bottom of the screen shows "N selected" with
+  **Acknowledge N** (only triggered ones count) and **Resolve N**, plus Clear. Bulk
+  actions go through `POST /incidents/bulk` with the same per-incident checks
+  (4 at a time, max 100 per request); rows update in place, failures are reported in a
+  toast and stay selected. Auto-refresh waits while anything is selected.
+- **Group** (regular tabs) opens a small form under the row with a title pattern
+  suggested from the incident (words with digits become `*`, e.g.
+  `Disk usage *% on logs-node-*`) and a group name; it shows how many open incidents
+  match while you edit. **Create group** adds a tab that collects every matching
+  incident, now and in the future; they leave All/Acknowledged/High/Low. **✎** on the
+  tab edits the group's pattern and name (same form, **Save**); **×** deletes the group.
+
+**Groups: Tabs | Rows** (switch above the table, remembered per browser in a cookie
+and kept in the URL as `?groups=rows`):
+- **Tabs** — each group is its own tab (✎ edit, × delete); its incidents leave the
+  regular tabs.
+- **Rows** — no group tabs. Incidents stay in All/Acknowledged/High/Low (and their
+  counters) but each group is shown as one collapsible row: name, "N incidents",
+  pattern, highest urgency, newest age, assignee(s), and **Acknowledge N**,
+  **Resolve N**, **Edit**, **Ungroup**. Click the row to expand/collapse (remembered
+  in the browser); its checkbox selects all members for the bottom bar.
+
+**Theme: Auto | Light | Dark** (switch in the header; icon-only in the corner of the
+sign-in and API key pages). Auto follows the system setting. The choice is remembered
+per browser in the `pdboard_theme` cookie and the server renders pages in it, so there is
+no flash of the other theme. In the light theme Acknowledge is amber, Resolve green and
+the other buttons gray; the dark theme keeps outlined buttons with coloured icons.
+
+Pattern syntax: `*` = any text, `|` = or, everything else is literal; case-insensitive,
+matched against the whole title. Example: `*aws*|*gcp*` = title contains "aws" or
+"gcp". If several groups match, the oldest wins. Groups are shared by all viewers and
+stored in `GROUPS_FILE` (`/data/groups.json` in the image, on the `pdboard-data`
+volume); an old `filters.json` there is renamed to `groups.json` on start.
+
+Clicking a row opens a modal with the full incident: overview (service, escalation
+policy, teams, assignees, acknowledgements, priority, key, alert counts), alerts with
+their details/links, notes and the timeline. It is loaded on demand from
+`GET /incidents/{id}`, `/alerts`, `/notes`, `/log_entries?is_overview=true` and cached
+for 15s. Cmd/Ctrl/middle-click on a row opens the incident in PagerDuty; `#incident=<ID>` in the
+URL opens the modal directly. Auto-refresh pauses while the modal is open.
+
+## Sign-in
+
+The board always requires a sign-in. Which methods the login page offers depends on
+what is set in `.env`:
+
+| Set | Login page |
+|---|---|
+| `BOARD_USERNAME` + `BOARD_PASSWORD` | username/password form |
+| `OIDC_ISSUER` + `OIDC_CLIENT_ID` + `OIDC_CLIENT_SECRET` + `BOARD_URL` | "Sign in with Authentik" button |
+| `PD_OAUTH_CLIENT_ID` + `PD_OAUTH_CLIENT_SECRET` + `BOARD_URL` | "Sign in with PagerDuty" button |
+| several | all of them (local sign-in keeps working while Authentik is down) |
+| none | the board refuses to start |
+
+After sign-in the header shows the user's name and **Sign out**. Sessions are signed
+cookies (HttpOnly, SameSite=Lax, Secure when `BOARD_URL` is https), valid for
+`SESSION_TTL`. The signing key is `SESSION_SECRET`, or a random key generated once into
+`/data/session.key`. Changing `BOARD_PASSWORD` signs out local sessions; removing the OIDC
+settings signs out OIDC sessions. After 10 wrong passwords from one IP within 5 minutes,
+local sign-in from that IP pauses for the rest of the window.
+
+**Authentik setup** (Applications → Providers → OAuth2/OpenID Provider):
+
+- Client type **Confidential**; copy Client ID and Client Secret.
+- Redirect URI (strict): `https://<board>/auth/callback`, the same host as `BOARD_URL`.
+- **Signing Key**: pick a certificate (e.g. the self-signed one). The board verifies ID
+  tokens with the provider's public keys (RS256/ES256); tokens signed with the client
+  secret (no signing key) are rejected.
+- Scopes: `openid`, `profile`, `email` (the defaults).
+- Create an Application with this provider; who may sign in is controlled there
+  (policy/group bindings).
+- `OIDC_ISSUER` is the provider's "OpenID Configuration Issuer", e.g.
+  `https://authentik.example.com/application/o/pd-board/`. Copy it exactly, including
+  the trailing slash.
+
+**Sign in with PagerDuty** gives each user their own PagerDuty token: Acknowledge, Resolve
+and the incident details are then done as that user (PagerDuty's timeline shows them,
+and their PagerDuty role applies). The token is kept only in the board's memory, tied to
+the session: it is never written to disk or sent to the browser, the refresh token is
+thrown away, the session ends when the token does (1 day) or at `SESSION_TTL`, Sign out
+forgets it, and a restart signs these users out.
+
+**No PagerDuty key in the configuration.** Users who sign in with the password or Authentik
+are asked for a PagerDuty REST API key right after signing in (`/pd-key`). The board checks
+it with one read from PagerDuty and keeps it the same way as the OAuth tokens: in memory
+only, tied to the session, never on disk or in the browser. Sign out forgets it; after a
+restart the session stays but the key is asked for again. A personal user API token makes
+Acknowledge/Resolve appear as that user; an account-level key needs `PD_FROM_EMAIL`.
+
+Each PagerDuty credential (OAuth token or API key) gets its own board in memory: its own
+poller, incident details cache and Acknowledge/Resolve, so nobody's actions or view go
+through someone else's credential. Sessions with the same key share one board. A board
+stops, and its credential is dropped, when every session holding it has signed out or
+expired, or after 10 minutes with no requests (an open board tab keeps it alive).
+
+PagerDuty app setup (Integrations → Developer Tools → App Registration → New App; needs a
+Manager, Global Admin or Account Owner base role):
+
+- Functionality **OAuth 2.0** → Add → **Scoped OAuth**, keep **Confidential client** on.
+- Scopes: `incidents.read`, `incidents.write`, `users.read`.
+- Redirect URL: `BOARD_URL/auth/pagerduty/callback`, e.g.
+  `http://127.0.0.1:8080/auth/pagerduty/callback` locally (PagerDuty may reject
+  `http://localhost`; open the board as `http://127.0.0.1:8080` then).
+- Save and put the Client ID and Client Secret into `PD_OAUTH_CLIENT_ID` /
+  `PD_OAUTH_CLIENT_SECRET`.
+
+Sign out ends the board session only; the Authentik session stays, so "Sign in with
+Authentik" may log you straight back in.
+
+OIDC uses `github.com/coreos/go-oidc/v3` (discovery, ID token verification) and
+`golang.org/x/oauth2` (authorization code flow with PKCE, state and nonce).
+
+## Run
+
+```bash
+cp .env.example .env   # set PD_TEAM_IDS and a sign-in method
+docker compose up -d --build
+open http://localhost:8080
+```
+
+Locally without Docker (the Go module lives in `src/`):
+
+```bash
+cd src && set -a && source ../.env && set +a && go run ./cmd/pdboard
+```
+
+## Configuration
+
+| Env | Default | |
+|---|---|---|
+| `PD_API_KEY` | — | **not used**: entered in the browser after sign-in, kept in memory (a set value is ignored with a warning) |
+| `PD_FROM_EMAIL` | — | only for an account-level key: email of the user to acknowledge as |
+| `PD_TEAM_IDS` | all teams | comma-separated team IDs |
+| `PD_API_URL` | `https://api.pagerduty.com` | `https://api.eu.pagerduty.com` for EU |
+| `PD_POLL_INTERVAL` | `30s` | min `5s` |
+| `BOARD_TIMEZONE` | `UTC` | IANA zone for timestamps |
+| `LISTEN_ADDR` | `:8080` | |
+| `GROUPS_FILE` | `/data/groups.json` in Docker, empty locally | empty = in memory only |
+| `BOARD_PORT` | `8080` | host port (compose only) |
+| `BOARD_USERNAME`, `BOARD_PASSWORD` | — | local sign-in (one user) |
+| `OIDC_ISSUER` | — | OIDC sign-in: issuer URL exactly as in the discovery document |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | — | OIDC client credentials |
+| `BOARD_URL` | — | public URL of the board, required with OIDC; callback is `BOARD_URL/auth/callback` |
+| `OIDC_PROVIDER_NAME` | `Authentik` | text on the login button |
+| `OIDC_SCOPES` | `openid profile email` | |
+| `PD_OAUTH_CLIENT_ID`, `PD_OAUTH_CLIENT_SECRET` | — | "Sign in with PagerDuty" (Scoped OAuth app); callback is `BOARD_URL/auth/pagerduty/callback` |
+| `PD_OAUTH_URL` | `https://identity.pagerduty.com` | PagerDuty OAuth server |
+| `SESSION_TTL` | `12h` | how long a sign-in lasts, min `5m` |
+| `SESSION_SECRET` | generated into `/data/session.key` | at least 32 characters |
+
+## Layout
+
+```
+README.md
+docker-compose.yml       run with `docker compose up -d --build` from here
+.env.example             copy to .env (never committed)
+docker/Dockerfile        image build; context is src/, so .env and docs never enter it
+docs/                    PagerDuty API notes
+src/                     Go code (module pdboard)
+  go.mod, go.sum
+  cmd/pdboard            entrypoint, graceful shutdown, `healthcheck` subcommand
+  internal/config        env parsing
+  internal/auth          sign-in: local user, OIDC (Authentik), PagerDuty OAuth, sessions,
+                         in-memory PD credentials, login and API key pages
+  internal/workspace     one in-memory board per PagerDuty credential, stopped on sign-out or idle
+  internal/pagerduty     REST client: pagination, 429/5xx retry with ratelimit-reset
+  internal/board         poller cache, HTTP handlers, sorting, embedded templates/CSS/JS
+  internal/groups        title-pattern groups, persisted
+  internal/theme         Auto | Light | Dark choice from the cookie
+  internal/jsonfile      atomic JSON state files
+```
+
+Tests:
+
+```bash
+cd src && go test ./...
+```
+
+Without compose: `docker build -f docker/Dockerfile -t pdboard:local src`.

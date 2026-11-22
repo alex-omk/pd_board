@@ -1,0 +1,492 @@
+// Incident modal + auto-refresh that pauses while the modal is open.
+(() => {
+  // An expired session answers background requests with 401: go to the login
+  // page and come back here afterwards.
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async (...args) => {
+    const res = await nativeFetch(...args);
+    if (res.status === 401) {
+      location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search);
+      return new Promise(() => {}); // the page is going away; don't show an error
+    }
+    return res;
+  };
+
+  const dialog = document.getElementById("incident-dialog");
+  const body = dialog.querySelector(".dialog-body");
+  const refreshMs = Number(document.body.dataset.refresh || 30) * 1000;
+  let refreshDue = false;
+  let requestSeq = 0;
+
+  const escapeHTML = (s) =>
+    s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+  async function openIncident(id) {
+    const seq = ++requestSeq;
+    body.innerHTML = '<p class="dialog-loading">Loading incident…</p>';
+    if (!dialog.open) dialog.showModal();
+    history.replaceState(null, "", "#incident=" + id);
+    try {
+      const res = await fetch("/incidents/" + encodeURIComponent(id), { headers: { Accept: "text/html" } });
+      const html = await res.text();
+      if (seq === requestSeq) body.innerHTML = html;
+    } catch (err) {
+      if (seq === requestSeq) {
+        body.innerHTML =
+          '<div class="dialog-error"><h2>Could not load incident</h2><p>' + escapeHTML(String(err)) + "</p></div>";
+      }
+    }
+  }
+
+  // The whole table row opens the incident modal. Links, buttons and forms
+  // inside the row keep their own behaviour; selecting text doesn't open it.
+  const rowFrom = (e) => {
+    const tr = e.target.closest("tr[data-incident]");
+    if (!tr || e.target.closest("a, button, form, input, select, textarea, label")) return null;
+    return tr;
+  };
+  const openInPagerDuty = (tr) => {
+    if (tr.dataset.url) window.open(tr.dataset.url, "_blank", "noopener");
+  };
+
+  document.addEventListener("click", (e) => {
+    const tr = rowFrom(e);
+    if (!tr || e.button !== 0) return;
+    if (window.getSelection && String(window.getSelection()).trim() !== "") return;
+    if (e.metaKey || e.ctrlKey) return openInPagerDuty(tr);
+    openIncident(tr.dataset.incident);
+  });
+
+  // Middle click opens the incident in PagerDuty in a new tab.
+  document.addEventListener("auxclick", (e) => {
+    const tr = rowFrom(e);
+    if (tr && e.button === 1) openInPagerDuty(tr);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    const tr = e.target.closest && e.target.closest("tr[data-incident]");
+    if (!tr || e.target !== tr || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    openIncident(tr.dataset.incident);
+  });
+
+  // Acknowledge without reloading the page: the button turns into "Acked".
+  const toast = document.getElementById("toast");
+  let toastTimer;
+  function showToast(text, isError) {
+    toast.textContent = text;
+    toast.classList.toggle("error", !!isError);
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast.hidden = true), isError ? 8000 : 3000);
+  }
+
+  function bumpCount(tab, delta) {
+    const el = document.querySelector(".tab-" + tab + " .count");
+    if (el) el.textContent = Math.max(0, (parseInt(el.textContent, 10) || 0) + delta);
+  }
+
+  // Counters of the tabs that list this row.
+  function rowTabs(tr) {
+    if (tr.dataset.group) return [tr.dataset.group];
+    const keys = ["all"];
+    if (tr.dataset.status === "acknowledged") keys.push("acknowledged");
+    if (tr.dataset.urgency === "high" || tr.dataset.urgency === "low") keys.push(tr.dataset.urgency);
+    return keys;
+  }
+
+  // The row's Acknowledge button becomes "Acked" (no page reload).
+  function markAcked(tr) {
+    if (!tr || tr.dataset.status === "acknowledged") return;
+    const form = tr.querySelector("form.ack-form");
+    if (form) {
+      const acked = document.createElement("span");
+      acked.className = "acked";
+      acked.innerHTML = form.querySelector("svg").outerHTML + "Acked";
+      form.replaceWith(acked);
+    }
+    tr.dataset.status = "acknowledged";
+    if (!tr.dataset.group) bumpCount("acknowledged", 1); // group tabs have no Acknowledged counter
+    refreshGroupRow(tr.dataset.parent);
+  }
+
+  // Rows mode: a group row's count and button numbers follow its members; it
+  // disappears with its last member.
+  function refreshGroupRow(id) {
+    if (!id) return;
+    const gr = document.querySelector('tr.group-row[data-group-row="' + id + '"]');
+    if (!gr) return;
+    const kids = [...document.querySelectorAll('tr.row[data-parent="' + id + '"]:not(.leaving)')];
+    if (!kids.length) {
+      gr.remove();
+      return;
+    }
+    const ackN = kids.filter((k) => k.dataset.status !== "acknowledged").length;
+    gr.querySelector(".group-count").textContent = kids.length + (kids.length === 1 ? " incident" : " incidents");
+    const [ackBtn, resolveBtn] = gr.querySelectorAll(".group-act");
+    if (ackBtn && !ackBtn.classList.contains("busy")) {
+      ackBtn.querySelector(".bulk-n").textContent = ackN;
+      ackBtn.disabled = ackN === 0;
+    }
+    if (resolveBtn && !resolveBtn.classList.contains("busy")) resolveBtn.querySelector(".bulk-n").textContent = kids.length;
+  }
+
+  // A resolved incident leaves the board (it shows open incidents only): the
+  // row fades out in place and the tab counters go down.
+  function removeResolved(tr) {
+    if (!tr || tr.classList.contains("leaving")) return;
+    rowTabs(tr).forEach((k) => bumpCount(k, -1));
+    const tbody = tr.parentElement;
+    tr.classList.add("leaving");
+    setTimeout(() => {
+      tr.remove();
+      refreshGroupRow(tr.dataset.parent);
+      updateSelection();
+      if (!tbody.querySelector("tr.row")) {
+        const empty = document.createElement("p");
+        empty.className = "empty";
+        empty.textContent = "No open incidents here.";
+        document.querySelector(".bulk-bar")?.remove();
+        document.body.classList.remove("has-selection");
+        tbody.closest("table").replaceWith(empty);
+      }
+    }, 200);
+  }
+
+  async function postJSON(url, body) {
+    const res = await fetch(url, { method: "POST", headers: { Accept: "application/json" }, body });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+    return data;
+  }
+
+  // Row buttons: Acknowledge and Resolve one incident.
+  document.addEventListener("submit", async (e) => {
+    const form = e.target.closest("form.ack-form, form.resolve-form");
+    if (!form) return;
+    e.preventDefault();
+    const resolving = form.classList.contains("resolve-form");
+    const btn = form.querySelector("button");
+    const label = btn.querySelector(".act-label");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    label.textContent = resolving ? "Resolving…" : "Acknowledging…";
+    try {
+      await postJSON(form.action, new URLSearchParams(new FormData(form)));
+      const tr = form.closest("tr.row");
+      if (resolving) removeResolved(tr);
+      else markAcked(tr);
+      updateSelection();
+    } catch (err) {
+      btn.disabled = false;
+      label.textContent = resolving ? "Resolve" : "Acknowledge";
+      showToast(err.message || String(err), true);
+    }
+  });
+
+  // Multi-select: checkboxes in the first column and a bar floating at the
+  // bottom of the screen that acknowledges or resolves all selected incidents.
+  const bulkBar = document.querySelector(".bulk-bar");
+  const selectAll = document.querySelector("input.select-all");
+  const rowBoxes = () => [...document.querySelectorAll("tr.row:not(.leaving) input.row-select")];
+  const selectedRows = () => rowBoxes().filter((cb) => cb.checked).map((cb) => cb.closest("tr.row"));
+
+  function updateSelection() {
+    if (!bulkBar) return;
+    const boxes = rowBoxes();
+    const rows = selectedRows();
+    boxes.forEach((cb) => cb.closest("tr.row").classList.toggle("selected", cb.checked));
+    document.querySelectorAll("tr.group-row").forEach((gr) => {
+      const kids = [...document.querySelectorAll('tr.row[data-parent="' + gr.dataset.groupRow + '"]:not(.leaving) input.row-select')];
+      const on = kids.filter((cb) => cb.checked).length;
+      const box = gr.querySelector("input.group-select");
+      if (box) {
+        box.checked = on > 0 && on === kids.length;
+        box.indeterminate = on > 0 && on < kids.length;
+      }
+      gr.classList.toggle("selected", on > 0 && on === kids.length);
+    });
+    if (selectAll) {
+      selectAll.checked = rows.length > 0 && rows.length === boxes.length;
+      selectAll.indeterminate = rows.length > 0 && rows.length < boxes.length;
+    }
+    bulkBar.hidden = rows.length === 0;
+    document.body.classList.toggle("has-selection", rows.length > 0);
+    bulkBar.querySelector(".bulk-count").textContent = rows.length + " selected";
+    const ackable = rows.filter((tr) => tr.dataset.status !== "acknowledged").length;
+    const [ackBtn, resolveBtn] = bulkBar.querySelectorAll(".bulk-act");
+    if (!ackBtn.classList.contains("busy")) {
+      ackBtn.querySelector(".bulk-n").textContent = ackable;
+      ackBtn.disabled = ackable === 0;
+      resolveBtn.querySelector(".bulk-n").textContent = rows.length;
+    }
+    if (rows.length === 0 && refreshDue && !dialog.open && !groupPop) location.reload();
+  }
+
+  document.addEventListener("change", (e) => {
+    if (e.target.matches("input.select-all")) {
+      rowBoxes().forEach((cb) => (cb.checked = e.target.checked));
+    }
+    if (e.target.matches("input.group-select")) {
+      const id = e.target.closest("tr.group-row").dataset.groupRow;
+      document.querySelectorAll('tr.row[data-parent="' + id + '"] input.row-select').forEach((cb) => (cb.checked = e.target.checked));
+    }
+    if (e.target.matches("input.select-all, input.row-select, input.group-select")) updateSelection();
+  });
+
+  bulkBar?.querySelector(".bulk-clear").addEventListener("click", () => {
+    rowBoxes().forEach((cb) => (cb.checked = false));
+    updateSelection();
+  });
+
+  // runBulk acknowledges or resolves rows through /incidents/bulk; buttons are
+  // disabled while it runs and btn shows the progress.
+  async function runBulk(action, rows, btn, buttons) {
+    if (action === "acknowledge") rows = rows.filter((tr) => tr.dataset.status !== "acknowledged");
+    if (rows.length === 0) return;
+    const label = btn.querySelector(".act-label");
+    const idle = label.textContent;
+    buttons.forEach((b) => {
+      b.disabled = true;
+      b.classList.add("busy");
+    });
+    label.textContent = action === "resolve" ? "Resolving…" : "Acknowledging…";
+    const parents = new Set(rows.map((tr) => tr.dataset.parent).filter(Boolean));
+    try {
+      const body = new URLSearchParams({ action });
+      rows.forEach((tr) => body.append("id", tr.dataset.incident));
+      const data = await postJSON("/incidents/bulk", body);
+      const byId = new Map(rows.map((tr) => [tr.dataset.incident, tr]));
+      const failed = [];
+      let alreadyResolved = 0;
+      for (const r of data.results || []) {
+        const tr = byId.get(r.id);
+        if (r.error) {
+          failed.push(r);
+          continue;
+        }
+        const cb = tr.querySelector("input.row-select");
+        if (cb) cb.checked = false;
+        if (r.status === "resolved") removeResolved(tr);
+        else markAcked(tr);
+        if (r.note === "already resolved") alreadyResolved++;
+      }
+      if (failed.length) {
+        showToast("Couldn't " + action + " " + failed.length + " of " + rows.length + ": " + failed[0].error, true);
+      } else if (alreadyResolved) {
+        showToast(alreadyResolved + " already resolved in PagerDuty", false);
+      }
+    } catch (err) {
+      showToast(err.message || String(err), true);
+    } finally {
+      label.textContent = idle;
+      buttons.forEach((b) => {
+        b.classList.remove("busy");
+        b.disabled = false;
+      });
+      parents.forEach(refreshGroupRow);
+      updateSelection();
+    }
+  }
+
+  bulkBar?.querySelectorAll(".bulk-act").forEach((btn) =>
+    btn.addEventListener("click", () => runBulk(btn.dataset.action, selectedRows(), btn, bulkBar.querySelectorAll(".bulk-act")))
+  );
+
+  // Rows mode: a group row expands/collapses its incidents; which groups are
+  // open is remembered in this browser so auto-refresh keeps them open.
+  const openKey = "pdboard.openGroups";
+  const loadOpen = () => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(openKey) || "[]"));
+    } catch {
+      return new Set();
+    }
+  };
+  const openGroups = loadOpen();
+  function setGroupOpen(gr, open) {
+    gr.classList.toggle("open", open);
+    gr.setAttribute("aria-expanded", String(open));
+    document.querySelectorAll('tr.row[data-parent="' + gr.dataset.groupRow + '"]').forEach((tr) => (tr.hidden = !open));
+  }
+  function toggleGroup(gr) {
+    const open = !gr.classList.contains("open");
+    setGroupOpen(gr, open);
+    if (open) openGroups.add(gr.dataset.groupRow);
+    else openGroups.delete(gr.dataset.groupRow);
+    try {
+      localStorage.setItem(openKey, JSON.stringify([...openGroups]));
+    } catch {}
+  }
+  document.querySelectorAll("tr.group-row").forEach((gr) => setGroupOpen(gr, openGroups.has(gr.dataset.groupRow)));
+
+  document.addEventListener("click", (e) => {
+    const gr = e.target.closest("tr.group-row");
+    if (!gr) return;
+    const act = e.target.closest("button.group-act");
+    if (act) {
+      const kids = [...document.querySelectorAll('tr.row[data-parent="' + gr.dataset.groupRow + '"]:not(.leaving)')];
+      runBulk(act.dataset.action, kids, act, gr.querySelectorAll(".group-act"));
+      return;
+    }
+    if (e.target.closest("a, button, form, input, select, textarea, label")) return;
+    if (window.getSelection && String(window.getSelection()).trim() !== "") return;
+    toggleGroup(gr);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    const gr = e.target.closest && e.target.closest("tr.group-row");
+    if (!gr || e.target !== gr || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    toggleGroup(gr);
+  });
+
+  // Manual refresh: ask the server to fetch from PagerDuty now, then reload.
+  const refreshForm = document.querySelector("form.refresh-form");
+  if (refreshForm) {
+    refreshForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = refreshForm.querySelector("button");
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.classList.add("refreshing");
+      btn.querySelector(".act-label").textContent = "Refreshing…";
+      try {
+        await fetch(refreshForm.action, {
+          method: "POST",
+          headers: { Accept: "application/json" },
+          body: new URLSearchParams(new FormData(refreshForm)),
+        });
+        // A PagerDuty error is shown by the page's own banner after reload.
+        location.reload();
+      } catch (err) {
+        btn.disabled = false;
+        btn.classList.remove("refreshing");
+        btn.querySelector(".act-label").textContent = "Refresh";
+        showToast("Couldn't refresh: " + (err.message || String(err)), true);
+      }
+    });
+  }
+
+  // Group popup: a small form with the title pattern and group name; the count
+  // of matching incidents updates as the pattern is edited. The Group button in
+  // a row opens it to create a group, the ✎ on a group tab to edit that group.
+  const groupTpl = document.getElementById("group-pop-tpl");
+  let groupPop = null;
+  let groupPopOwner = null; // the button that opened it
+  let previewTimer;
+
+  function closeGroupPop() {
+    if (!groupPop) return;
+    groupPop.remove();
+    groupPop = null;
+    groupPopOwner = null;
+    if (refreshDue && !dialog.open && !selectedRows().length) location.reload();
+  }
+
+  async function previewGroup(form) {
+    const out = form.querySelector(".pop-count");
+    const pattern = form.elements["pattern"].value;
+    let url = "/groups/preview?pattern=" + encodeURIComponent(pattern);
+    if (form.dataset.group) url += "&group=" + encodeURIComponent(form.dataset.group);
+    try {
+      const res = await fetch(url, { headers: { Accept: "application/json" } });
+      const data = await res.json();
+      if (form !== groupPop || form.elements["pattern"].value !== pattern) return; // stale
+      out.classList.toggle("error", !!data.error);
+      out.textContent = data.error
+        ? data.error.charAt(0).toUpperCase() + data.error.slice(1)
+        : "Matches " + data.count + " open incident" + (data.count === 1 ? "" : "s");
+    } catch {
+      out.textContent = "";
+    }
+  }
+
+  function openGroupPop(owner, place, opts) {
+    const again = groupPopOwner === owner;
+    closeGroupPop();
+    if (again) return; // second click on the same button closes the popup
+    groupPop = groupTpl.content.firstElementChild.cloneNode(true);
+    groupPopOwner = owner;
+    groupPop.elements["pattern"].value = owner.dataset.pattern;
+    groupPop.elements["name"].value = owner.dataset.name;
+    if (opts.groupID) {
+      groupPop.action = "/groups/" + opts.groupID;
+      groupPop.dataset.group = opts.groupID;
+      groupPop.querySelector("button[type=submit]").textContent = "Save";
+    }
+    place(groupPop);
+    const input = groupPop.elements["pattern"];
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    const form = groupPop;
+    input.addEventListener("input", () => {
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(() => previewGroup(form), 200);
+    });
+    previewGroup(form);
+  }
+
+  document.addEventListener("click", (e) => {
+    const createBtn = e.target.closest("button.group-btn");
+    if (createBtn) {
+      openGroupPop(createBtn, (pop) => createBtn.closest(".row-actions").after(pop), {});
+      return;
+    }
+    const editBtn = e.target.closest("button.group-edit");
+    if (editBtn) {
+      const inRow = editBtn.closest("tr.group-row");
+      const place = inRow ? (pop) => editBtn.closest(".row-actions").after(pop) : (pop) => document.querySelector(".group-mode").after(pop);
+      openGroupPop(editBtn, place, { groupID: editBtn.dataset.id });
+      return;
+    }
+    if (groupPop && !groupPop.contains(e.target)) closeGroupPop();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && groupPop) closeGroupPop();
+  });
+
+  document.addEventListener("submit", async (e) => {
+    const form = e.target.closest("form.group-pop");
+    if (!form) return;
+    e.preventDefault();
+    const btn = form.querySelector("button[type=submit]");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const res = await fetch(form.action, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+        body: new URLSearchParams(new FormData(form)),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+      location.href = data.url; // open the (new or edited) group's tab
+    } catch (err) {
+      btn.disabled = false;
+      showToast(err.message || String(err), true);
+    }
+  });
+
+  // Click on the backdrop closes the modal.
+  dialog.addEventListener("click", (e) => {
+    if (e.target === dialog) dialog.close();
+  });
+
+  dialog.addEventListener("close", () => {
+    requestSeq++;
+    history.replaceState(null, "", location.pathname + location.search);
+    if (refreshDue && !groupPop && !selectedRows().length) location.reload();
+  });
+
+  // Auto-refresh waits while the modal or the Group popup is open or incidents
+  // are selected.
+  setTimeout(() => {
+    if (dialog.open || groupPop || selectedRows().length) refreshDue = true;
+    else location.reload();
+  }, refreshMs);
+
+  const m = location.hash.match(/^#incident=([A-Za-z0-9]+)$/);
+  if (m) openIncident(m[1]);
+})();

@@ -1,0 +1,18 @@
+services:
+  pdboard:
+    build:
+      context: ./src # only the Go code goes into the build (no .env, docs)
+      dockerfile: ../docker/Dockerfile
+    image: pdboard:local
+    env_file: .env
+    ports:
+      - "${BOARD_PORT:-8080}:8080"
+    volumes:
+      - pdboard-data:/data # groups.json, session.key
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  pdboard-data:

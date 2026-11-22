@@ -1,0 +1,692 @@
+package board
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"pdboard/internal/groups"
+	"pdboard/internal/pagerduty"
+)
+
+type fakeSource struct {
+	snap      Snapshot
+	refreshes *int
+}
+
+func (f fakeSource) Snapshot() Snapshot      { return f.snap }
+func (f fakeSource) Interval() time.Duration { return 30 * time.Second }
+func (f fakeSource) RefreshNow(context.Context, time.Duration) {
+	if f.refreshes != nil {
+		*f.refreshes++
+	}
+}
+
+var now = time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+
+func sample() []pagerduty.Incident {
+	user := func(name string) []pagerduty.Assignment {
+		return []pagerduty.Assignment{{Assignee: pagerduty.Reference{Summary: name, HTMLURL: "https://x.pagerduty.com/users/" + name}}}
+	}
+	return []pagerduty.Incident{
+		{ID: "A", IncidentNumber: 1, Title: "DB down", Status: "triggered", Urgency: "high", CreatedAt: now.Add(-5 * time.Minute), Assignments: user("alice")},
+		{ID: "B", IncidentNumber: 2, Title: "Disk 80%", Status: "acknowledged", Urgency: "low", CreatedAt: now.Add(-3 * time.Hour), Assignments: user("Bob")},
+		{ID: "C", IncidentNumber: 3, Title: "API 5xx", Status: "acknowledged", Urgency: "high", CreatedAt: now.Add(-50 * time.Hour)},
+		{ID: "D", IncidentNumber: 4, Title: "Cert expiry", Status: "triggered", Urgency: "low", CreatedAt: now.Add(-time.Hour), Assignments: user("carol")},
+	}
+}
+
+func titles(d pageData) string {
+	var out []string
+	for _, r := range d.Rows {
+		out = append(out, r.Title)
+	}
+	return strings.Join(out, "|")
+}
+
+func page(snap Snapshot, query string) pageData {
+	q, _ := url.ParseQuery(query)
+	return buildPage(snap, nil, q, 30*time.Second, time.UTC, now)
+}
+
+func TestBuildPageTabs(t *testing.T) {
+	snap := Snapshot{Incidents: sample(), UpdatedAt: now}
+	cases := map[string]string{
+		"":                 "DB down|Cert expiry|Disk 80%|API 5xx",
+		"tab=all":          "DB down|Cert expiry|Disk 80%|API 5xx",
+		"tab=acknowledged": "Disk 80%|API 5xx",
+		"tab=high":         "DB down|API 5xx",
+		"tab=low":          "Cert expiry|Disk 80%",
+		"tab=bogus":        "DB down|Cert expiry|Disk 80%|API 5xx",
+	}
+	for q, want := range cases {
+		if got := titles(page(snap, q)); got != want {
+			t.Errorf("%q: got %v, want %v", q, got, want)
+		}
+	}
+}
+
+func TestSorting(t *testing.T) {
+	snap := Snapshot{Incidents: sample(), UpdatedAt: now}
+	cases := map[string]string{
+		"sort=urgency&dir=desc":         "DB down|API 5xx|Cert expiry|Disk 80%",
+		"sort=urgency&dir=asc":          "Cert expiry|Disk 80%|DB down|API 5xx",
+		"sort=created&dir=asc":          "API 5xx|Disk 80%|Cert expiry|DB down",
+		"sort=created&dir=desc":         "DB down|Cert expiry|Disk 80%|API 5xx",
+		"sort=assignee&dir=asc":         "DB down|Disk 80%|Cert expiry|API 5xx", // case-insensitive, unassigned last
+		"sort=assignee&dir=desc":        "Cert expiry|Disk 80%|DB down|API 5xx",
+		"sort=urgency":                  "DB down|API 5xx|Cert expiry|Disk 80%", // default dir: high first
+		"sort=nope&dir=asc":             "API 5xx|Disk 80%|Cert expiry|DB down", // falls back to created
+		"tab=high&sort=created&dir=asc": "API 5xx|DB down",
+	}
+	for q, want := range cases {
+		if got := titles(page(snap, q)); got != want {
+			t.Errorf("%q: got %s, want %s", q, got, want)
+		}
+	}
+}
+
+func TestSortLinks(t *testing.T) {
+	d := page(Snapshot{UpdatedAt: now}, "tab=high&sort=urgency&dir=desc")
+	links := map[string]headerView{}
+	for _, h := range d.Headers {
+		links[h.Label] = h
+	}
+	if h := links["Urgency"]; h.URL != "/?dir=asc&sort=urgency&tab=high" || h.Indicator != "▼" || h.AriaSort != "descending" {
+		t.Errorf("urgency header %+v", h)
+	}
+	if h := links["Created"]; h.URL != "/?tab=high" || h.Indicator != "" {
+		t.Errorf("created header %+v", h)
+	}
+	if h := links["Assigned to"]; h.URL != "/?dir=asc&sort=assignee&tab=high" {
+		t.Errorf("assignee header %+v", h)
+	}
+	if links["Title"].URL != "" {
+		t.Error("title must not be sortable")
+	}
+	for _, tv := range d.Tabs {
+		if tv.Key == "all" && tv.URL != "/?dir=desc&sort=urgency" {
+			t.Errorf("all tab must keep sort: %s", tv.URL)
+		}
+	}
+	if d.Self != "/?dir=desc&sort=urgency&tab=high" {
+		t.Errorf("self = %s", d.Self)
+	}
+}
+
+func TestHumanAge(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		10 * time.Second:            "just now",
+		5 * time.Minute:             "5m ago",
+		3*time.Hour + 7*time.Minute: "3h 7m ago",
+		50 * time.Hour:              "2d 2h ago",
+	} {
+		if got := humanAge(d); got != want {
+			t.Errorf("humanAge(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+func newBoard(t *testing.T, snap Snapshot, f DetailsFetcher) (*Server, *groups.Store) {
+	t.Helper()
+	gstore, _ := groups.Open("")
+	kyiv, _ := time.LoadLocation("Europe/Kyiv")
+	srv, err := NewServer(Deps{
+		Snapshots: fakeSource{snap: snap},
+		Details:   NewDetailsCache(f, time.Minute),
+		Groups:    gstore,
+		Location:  kyiv,
+		Log:       slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.now = func() time.Time { return now }
+	return srv, gstore
+}
+
+func do(h http.Handler, r *http.Request) (*httptest.ResponseRecorder, string) {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	b, _ := io.ReadAll(rec.Body)
+	return rec, string(b)
+}
+
+func TestIndexRenders(t *testing.T) {
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+
+	rec, html := do(srv, httptest.NewRequest(http.MethodGet, "/?tab=low", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	for _, want := range []string{
+		"Disk 80%", "urgency-low", "Bob", "2026-11-19 11:00", "3h 0m ago", `class="tab tab-low active"`,
+		`data-incident="B"`, `aria-sort="descending"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("body missing %q", want)
+		}
+	}
+	if strings.Contains(html, "DB down") {
+		t.Error("low tab must not show high incidents")
+	}
+	if !strings.Contains(html, `class="act act-group group-btn"`) || strings.Contains(html, "excludes") {
+		t.Error("low tab must have Group buttons and no Exclude")
+	}
+	// No Acker configured: no Acknowledge button, but already-acked incidents show Acked.
+	if strings.Contains(html, "/acknowledge") || !strings.Contains(html, `class="acked"`) {
+		t.Error("without PD_FROM_EMAIL only the Acked state may be shown")
+	}
+
+	for _, path := range []string{"/healthz", "/static/style.css", "/static/app.js"} {
+		if rec, _ := do(srv, httptest.NewRequest(http.MethodGet, path, nil)); rec.Code != http.StatusOK {
+			t.Errorf("%s: status %d", path, rec.Code)
+		}
+	}
+}
+
+func postForm(path string, form url.Values) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return r
+}
+
+type fakeActions struct {
+	ids []string // "ack:A", "resolve:B"
+	err error
+}
+
+func (f *fakeActions) Acknowledge(_ context.Context, id string) error {
+	f.ids = append(f.ids, "ack:"+id)
+	return f.err
+}
+
+func (f *fakeActions) Resolve(_ context.Context, id string) error {
+	f.ids = append(f.ids, "resolve:"+id)
+	return f.err
+}
+
+func TestAcknowledge(t *testing.T) {
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	acker := &fakeActions{}
+	srv.Actions = acker
+
+	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(html, `action="/incidents/A/acknowledge"`) || strings.Contains(html, `action="/incidents/B/acknowledge"`) {
+		t.Error("Acknowledge must be shown for triggered (A) and not for acknowledged (B) incidents")
+	}
+
+	r := postForm("/incidents/A/acknowledge", nil)
+	r.Header.Set("Accept", "application/json")
+	rec, body := do(srv, r)
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"acknowledged"`) || len(acker.ids) != 1 || acker.ids[0] != "ack:A" {
+		t.Fatalf("json ack: %d %s %v", rec.Code, body, acker.ids)
+	}
+
+	rec, _ = do(srv, postForm("/incidents/D/acknowledge", url.Values{"back": {"/?tab=high"}}))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/?tab=high" {
+		t.Fatalf("form ack: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+
+	acker.err = ErrAlreadyResolved
+	r = postForm("/incidents/C/acknowledge", nil)
+	r.Header.Set("Accept", "application/json")
+	if rec, body := do(srv, r); rec.Code != http.StatusConflict || !strings.Contains(body, "already resolved") {
+		t.Fatalf("resolved ack: %d %s", rec.Code, body)
+	}
+
+	acker.err = &pagerduty.APIError{StatusCode: 400, Message: "Incident Already Resolved"}
+	r = postForm("/incidents/C/acknowledge", nil)
+	r.Header.Set("Accept", "application/json")
+	rec, body = do(srv, r)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(body, "Incident Already Resolved") {
+		t.Fatalf("error ack: %d %s", rec.Code, body)
+	}
+
+	srv.Actions = nil
+	if rec, _ := do(srv, postForm("/incidents/A/acknowledge", nil)); rec.Code != http.StatusNotImplemented {
+		t.Errorf("disabled ack: %d", rec.Code)
+	}
+}
+
+func TestResolveEndpoint(t *testing.T) {
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	actions := &fakeActions{}
+	srv.Actions = actions
+
+	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
+	for _, id := range []string{"A", "B", "C", "D"} { // triggered and acknowledged alike
+		if !strings.Contains(html, `action="/incidents/`+id+`/resolve"`) {
+			t.Errorf("Resolve button missing for %s", id)
+		}
+	}
+
+	r := postForm("/incidents/B/resolve", nil)
+	r.Header.Set("Accept", "application/json")
+	rec, body := do(srv, r)
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"resolved"`) || actions.ids[0] != "resolve:B" {
+		t.Fatalf("json resolve: %d %s %v", rec.Code, body, actions.ids)
+	}
+
+	actions.err = &pagerduty.APIError{StatusCode: 403, Message: "Access Denied"}
+	r = postForm("/incidents/B/resolve", nil)
+	r.Header.Set("Accept", "application/json")
+	if rec, body := do(srv, r); rec.Code != http.StatusForbidden || !strings.Contains(body, "Couldn't resolve: ") {
+		t.Errorf("error resolve: %d %s", rec.Code, body)
+	}
+
+	srv.Actions = nil
+	_, html = do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
+	if strings.Contains(html, "/resolve") {
+		t.Error("no Resolve button without actions")
+	}
+}
+
+func TestRefreshEndpoint(t *testing.T) {
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	var n int
+	srv.Snapshots = fakeSource{snap: Snapshot{UpdatedAt: now}, refreshes: &n}
+
+	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/?tab=low", nil))
+	if !strings.Contains(html, `action="/refresh"`) {
+		t.Error("page must have a Refresh button")
+	}
+
+	rec, _ := do(srv, postForm("/refresh", url.Values{"back": {"/?tab=low"}}))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/?tab=low" || n != 1 {
+		t.Fatalf("form refresh: %d %s calls=%d", rec.Code, rec.Header().Get("Location"), n)
+	}
+
+	r := postForm("/refresh", nil)
+	r.Header.Set("Accept", "application/json")
+	rec, body := do(srv, r)
+	if rec.Code != http.StatusOK || !strings.Contains(body, "updated_at") || n != 2 {
+		t.Fatalf("json refresh: %d %s calls=%d", rec.Code, body, n)
+	}
+
+	r = postForm("/refresh", nil)
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	if rec, _ := do(srv, r); rec.Code != http.StatusForbidden || n != 2 {
+		t.Errorf("cross-site refresh: %d calls=%d", rec.Code, n)
+	}
+}
+
+func tabCounts(d pageData) map[string]int {
+	m := map[string]int{}
+	for _, tv := range d.Tabs {
+		m[tv.Key] = tv.Count
+	}
+	return m
+}
+
+func TestGroupTabs(t *testing.T) {
+	gs, _ := groups.Open("")
+	disk, _ := gs.Add("Disk", "disk *")
+	cloud, _ := gs.Add("Cloud", "*5xx*|*cert*")
+	broad, _ := gs.Add("Anything D", "d*") // later group: "DB down" lands here, "Disk 80%" stays in Disk
+	gl := gs.All()
+	snap := Snapshot{Incidents: sample(), UpdatedAt: now}
+
+	q := func(tab string) url.Values { return url.Values{"tab": {tab}} }
+	d := buildPage(snap, gl, q("all"), 30*time.Second, time.UTC, now)
+	if got := titles(d); got != "" {
+		t.Errorf("all: %q", got)
+	}
+	var keys []string
+	for _, tv := range d.Tabs {
+		keys = append(keys, tv.Key)
+	}
+	wantKeys := "all|acknowledged|high|low|g-" + disk.ID + "|g-" + cloud.ID + "|g-" + broad.ID
+	if strings.Join(keys, "|") != wantKeys {
+		t.Errorf("tab order %v", keys)
+	}
+	c := tabCounts(d)
+	if c["all"] != 0 || c["g-"+disk.ID] != 1 || c["g-"+cloud.ID] != 2 || c["g-"+broad.ID] != 1 {
+		t.Errorf("counts %v", c)
+	}
+
+	d = buildPage(snap, gl, q("g-"+cloud.ID), 30*time.Second, time.UTC, now)
+	if got := titles(d); got != "Cert expiry|API 5xx" || d.ShowGroup || d.Rows[0].Group != "g-"+cloud.ID {
+		t.Errorf("cloud tab: %s showGroup=%v group=%s", got, d.ShowGroup, d.Rows[0].Group)
+	}
+
+	// Without groups the regular tab offers the Group button with a suggestion.
+	d = buildPage(snap, nil, q("all"), 30*time.Second, time.UTC, now)
+	if !d.ShowGroup || d.Rows[3].GroupPattern != "API *" {
+		t.Errorf("regular tab must offer Group with a suggestion: %+v", d.Rows[3])
+	}
+}
+
+func TestGroupEndpoints(t *testing.T) {
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+
+	_, body := do(srv, httptest.NewRequest(http.MethodGet, "/groups/preview?pattern="+url.QueryEscape("d*"), nil))
+	if !strings.Contains(body, `"count":2`) {
+		t.Errorf("preview d*: %s", body)
+	}
+	_, body = do(srv, httptest.NewRequest(http.MethodGet, "/groups/preview?pattern="+url.QueryEscape("*db*|*api*"), nil))
+	if !strings.Contains(body, `"count":2`) {
+		t.Errorf("preview *db*|*api*: %s", body)
+	}
+	_, body = do(srv, httptest.NewRequest(http.MethodGet, "/groups/preview?pattern=*", nil))
+	if !strings.Contains(body, "too broad") {
+		t.Errorf("preview *: %s", body)
+	}
+
+	r := postForm("/groups", url.Values{"name": {"Disk"}, "pattern": {"Disk *"}, "back": {"/?sort=urgency&dir=asc"}})
+	r.Header.Set("Accept", "application/json")
+	rec, body := do(srv, r)
+	gl := srv.Groups.All()
+	var created struct{ URL string }
+	json.Unmarshal([]byte(body), &created)
+	if rec.Code != http.StatusOK || len(gl) != 1 || created.URL != "/?dir=asc&sort=urgency&tab=g-"+gl[0].ID {
+		t.Fatalf("create: %d %s %+v", rec.Code, body, gl)
+	}
+	id := gl[0].ID
+
+	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
+	for _, want := range []string{`href="/?tab=g-` + id + `"`, `action="/groups/` + id + `/delete"`, `class="act act-group group-btn"`, `id="group-pop-tpl"`, "| = or"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index missing %q", want)
+		}
+	}
+	if strings.Contains(html, "Disk 80%") {
+		t.Error("grouped incident must leave the All tab")
+	}
+
+	r = postForm("/groups", url.Values{"name": {"x"}, "pattern": {"*"}})
+	r.Header.Set("Accept", "application/json")
+	if rec, body := do(srv, r); rec.Code != http.StatusBadRequest || !strings.Contains(body, "too broad") {
+		t.Errorf("bad create: %d %s", rec.Code, body)
+	}
+
+	rec, _ = do(srv, postForm("/groups/"+id+"/delete", url.Values{"back": {"/?tab=g-" + id + "&sort=urgency&dir=asc"}}))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/?dir=asc&sort=urgency" || len(srv.Groups.All()) != 0 {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec, _ := do(srv, postForm("/groups/nope/delete", nil)); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad id delete: %d", rec.Code)
+	}
+
+	// Cross-site posts are rejected.
+	r = postForm("/groups", url.Values{"name": {"x"}, "pattern": {"x*"}})
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	if rec, _ := do(srv, r); rec.Code != http.StatusForbidden || len(srv.Groups.All()) != 0 {
+		t.Errorf("cross-site create: %d", rec.Code)
+	}
+}
+
+func TestGroupEdit(t *testing.T) {
+	srv, gs := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	disk, _ := gs.Add("Disk", "Disk *")
+
+	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(html, `class="tab-x group-edit" data-id="`+disk.ID+`" data-name="Disk" data-pattern="Disk *"`) {
+		t.Error("group tab must have an edit button with its name and pattern")
+	}
+
+	// Editing the only group: "*db*|*disk*" would collect DB down and Disk 80%.
+	_, body := do(srv, httptest.NewRequest(http.MethodGet, "/groups/preview?group="+disk.ID+"&pattern="+url.QueryEscape("*db*|*disk*"), nil))
+	if !strings.Contains(body, `"count":2`) {
+		t.Errorf("edit preview: %s", body)
+	}
+
+	r := postForm("/groups/"+disk.ID, url.Values{"name": {"Storage"}, "pattern": {"*db*|*disk*"}, "back": {"/?sort=urgency&dir=asc"}})
+	r.Header.Set("Accept", "application/json")
+	rec, body := do(srv, r)
+	var res struct{ URL string }
+	json.Unmarshal([]byte(body), &res)
+	if rec.Code != http.StatusOK || res.URL != "/?dir=asc&sort=urgency&tab=g-"+disk.ID {
+		t.Fatalf("update: %d %s", rec.Code, body)
+	}
+	if g := gs.All()[0]; g.Name != "Storage" || g.Pattern != "*db*|*disk*" {
+		t.Fatalf("not updated: %+v", g)
+	}
+	_, html = do(srv, httptest.NewRequest(http.MethodGet, "/?tab=g-"+disk.ID, nil))
+	if !strings.Contains(html, "DB down") || !strings.Contains(html, "Disk 80%") || !strings.Contains(html, "Storage <span class=\"count\">2") {
+		t.Error("edited group tab must show its new name and incidents")
+	}
+
+	r = postForm("/groups/deadbeef", url.Values{"name": {"x"}, "pattern": {"x*"}})
+	r.Header.Set("Accept", "application/json")
+	if rec, _ := do(srv, r); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown group: %d", rec.Code)
+	}
+	r = postForm("/groups/"+disk.ID, url.Values{"name": {""}, "pattern": {"x*"}})
+	r.Header.Set("Accept", "application/json")
+	if rec, body := do(srv, r); rec.Code != http.StatusBadRequest || !strings.Contains(body, "name is empty") {
+		t.Errorf("empty name: %d %s", rec.Code, body)
+	}
+}
+
+type bulkFakeActions struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (f *bulkFakeActions) Acknowledge(_ context.Context, id string) error {
+	f.mu.Lock()
+	f.calls = append(f.calls, "ack:"+id)
+	f.mu.Unlock()
+	switch id {
+	case "C":
+		return ErrAlreadyResolved
+	case "D":
+		return &pagerduty.APIError{StatusCode: 403, Message: "Access Denied"}
+	}
+	return nil
+}
+
+func (f *bulkFakeActions) Resolve(_ context.Context, id string) error {
+	f.mu.Lock()
+	f.calls = append(f.calls, "resolve:"+id)
+	f.mu.Unlock()
+	return nil
+}
+
+func TestBulk(t *testing.T) {
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	actions := &bulkFakeActions{}
+	srv.Actions = actions
+
+	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
+	for _, want := range []string{`class="bulk-bar" hidden`, `class="select-all"`, `class="row-select" aria-label="Select #1 DB down"`, `data-action="acknowledge"`, `data-action="resolve"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index missing %q", want)
+		}
+	}
+
+	post := func(form url.Values) (int, []bulkResult, string) {
+		r := postForm("/incidents/bulk", form)
+		r.Header.Set("Accept", "application/json")
+		rec, body := do(srv, r)
+		var res struct{ Results []bulkResult }
+		json.Unmarshal([]byte(body), &res)
+		return rec.Code, res.Results, body
+	}
+
+	code, res, body := post(url.Values{"action": {"acknowledge"}, "id": {"A", "C", "D"}})
+	if code != http.StatusOK || len(res) != 3 {
+		t.Fatalf("bulk ack: %d %s", code, body)
+	}
+	if res[0] != (bulkResult{ID: "A", Status: "acknowledged"}) ||
+		res[1] != (bulkResult{ID: "C", Status: "resolved", Note: "already resolved"}) ||
+		res[2].ID != "D" || res[2].Status != "" || !strings.Contains(res[2].Error, "Access Denied") {
+		t.Errorf("bulk ack results: %+v", res)
+	}
+
+	code, res, _ = post(url.Values{"action": {"resolve"}, "id": {"A", "B"}})
+	if code != http.StatusOK || res[0].Status != "resolved" || res[1].Status != "resolved" {
+		t.Errorf("bulk resolve: %d %+v", code, res)
+	}
+
+	for name, form := range map[string]url.Values{
+		"no ids":     {"action": {"resolve"}},
+		"bad action": {"action": {"delete"}, "id": {"A"}},
+		"bad id":     {"action": {"resolve"}, "id": {"A/../x"}},
+	} {
+		if code, _, body := post(form); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, code, body)
+		}
+	}
+	many := url.Values{"action": {"resolve"}}
+	for i := range maxBulk + 1 {
+		many.Add("id", fmt.Sprintf("Q%d", i))
+	}
+	if code, _, body := post(many); code != http.StatusBadRequest || !strings.Contains(body, "at most") {
+		t.Errorf("too many: %d %s", code, body)
+	}
+
+	r := postForm("/incidents/bulk", url.Values{"action": {"resolve"}, "id": {"A"}})
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	if rec, _ := do(srv, r); rec.Code != http.StatusForbidden {
+		t.Errorf("cross-site bulk: %d", rec.Code)
+	}
+}
+
+func TestRowsMode(t *testing.T) {
+	gs, _ := groups.Open("")
+	dbs, _ := gs.Add("Databases", "db *|*5xx*") // DB down (high, triggered) + API 5xx (high, acked)
+	gl := gs.All()
+	snap := Snapshot{Incidents: sample(), UpdatedAt: now}
+	q := func(s string) url.Values { v, _ := url.ParseQuery(s); return v }
+
+	d := buildPage(snap, gl, q("groups=rows"), 30*time.Second, time.UTC, now)
+	if d.GroupMode != "rows" {
+		t.Fatalf("mode %q", d.GroupMode)
+	}
+	var keys []string
+	for _, tv := range d.Tabs {
+		keys = append(keys, tv.Key)
+	}
+	if strings.Join(keys, "|") != "all|acknowledged|high|low" {
+		t.Errorf("Rows mode must not have group tabs: %v", keys)
+	}
+	if c := tabCounts(d); c["all"] != 4 || c["high"] != 2 || c["acknowledged"] != 2 {
+		t.Errorf("group members must stay in regular counters: %v", c)
+	}
+
+	// Newest first: DB down (group's newest member) puts the group row first.
+	if len(d.Items) != 3 || d.Items[0].Group == nil || d.Items[1].Row.Title != "Cert expiry" || d.Items[2].Row.Title != "Disk 80%" {
+		t.Fatalf("items: %+v", d.Items)
+	}
+	g := d.Items[0].Group
+	if g.ID != dbs.ID || g.Name != "Databases" || len(g.Members) != 2 || g.Urgency != "high" || g.AckN != 1 ||
+		g.Latest != "latest 5m ago" || g.Assigned != "alice" || g.Members[0].Parent != dbs.ID || g.Members[0].GroupPattern != "" {
+		t.Errorf("group row: %+v", g)
+	}
+	if d.Items[1].Row.GroupPattern == "" {
+		t.Error("single rows keep the Group button")
+	}
+	if titles(d) != "DB down|API 5xx|Cert expiry|Disk 80%" {
+		t.Errorf("flat rows: %s", titles(d))
+	}
+
+	// Low tab: no group members match, so no group row.
+	d = buildPage(snap, gl, q("groups=rows&tab=low"), 30*time.Second, time.UTC, now)
+	for _, it := range d.Items {
+		if it.Group != nil {
+			t.Error("Low tab must not show the Databases group")
+		}
+	}
+
+	// Mode links: Tabs is explicit (a bare URL would fall back to the cookie).
+	d = buildPage(snap, gl, q("tab=high"), 30*time.Second, time.UTC, now)
+	if d.ModeTabsURL != "/?tab=high&groups=tabs" || d.ModeRowsURL != "/?groups=rows&tab=high" {
+		t.Errorf("mode urls: %s %s", d.ModeTabsURL, d.ModeRowsURL)
+	}
+	d = buildPage(snap, gl, q("tab=g-"+dbs.ID), 30*time.Second, time.UTC, now)
+	if d.ModeRowsURL != "/?groups=rows" {
+		t.Errorf("from a group tab, Rows goes to All: %s", d.ModeRowsURL)
+	}
+}
+
+func TestRowsModeRendering(t *testing.T) {
+	srv, gs := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	srv.Actions = &fakeActions{}
+	g, _ := gs.Add("Databases", "db *|*5xx*")
+
+	rec, html := do(srv, httptest.NewRequest(http.MethodGet, "/?groups=rows", nil))
+	if c := rec.Result().Cookies(); len(c) != 1 || c[0].Name != groupModeCookie || c[0].Value != "rows" {
+		t.Errorf("mode cookie: %+v", c)
+	}
+	for _, want := range []string{
+		`data-group-row="` + g.ID + `"`, `class="group-select"`, `2 incidents`, `class="group-pattern">db *|*5xx*`,
+		`data-parent="` + g.ID + `" hidden`, `class="act act-ack group-act" data-action="acknowledge">`,
+		`action="/groups/` + g.ID + `/delete" class="ungroup-form"`, `class="seg-opt on" aria-current="true">`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("rows mode missing %q", want)
+		}
+	}
+	if strings.Contains(html, `href="/?tab=g-`) {
+		t.Error("rows mode must not render group tabs")
+	}
+
+	// The cookie brings Rows back on a bare URL; groups=tabs switches back.
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.AddCookie(&http.Cookie{Name: groupModeCookie, Value: "rows"})
+	if _, html := do(srv, r); !strings.Contains(html, `data-group-row="`) {
+		t.Error("cookie must keep Rows mode")
+	}
+	r = httptest.NewRequest(http.MethodGet, "/?groups=tabs", nil)
+	r.AddCookie(&http.Cookie{Name: groupModeCookie, Value: "rows"})
+	if _, html := do(srv, r); strings.Contains(html, `data-group-row="`) || !strings.Contains(html, `href="/?tab=g-`+g.ID) {
+		t.Error("groups=tabs must override the cookie")
+	}
+
+	// Editing a group in Rows mode returns to the same page.
+	pr := postForm("/groups/"+g.ID, url.Values{"name": {"DB"}, "pattern": {"db *"}, "back": {"/?groups=rows&tab=high"}})
+	pr.Header.Set("Accept", "application/json")
+	if _, body := do(srv, pr); !strings.Contains(body, `"url":"/?groups=rows\u0026tab=high"`) {
+		t.Errorf("rows-mode edit target: %s", body)
+	}
+}
+
+func TestHeaderUser(t *testing.T) {
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil)); strings.Contains(html, `action="/logout"`) {
+		t.Error("no sign-in configured: Sign out must be hidden")
+	}
+	srv.UserName = func(*http.Request) string { return "Olena <K>" }
+	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(html, "Olena &lt;K&gt;") || !strings.Contains(html, `action="/logout"`) {
+		t.Error("header must show the user (escaped) and Sign out")
+	}
+}
+
+// A 401 from PagerDuty (bad or revoked token) must not reach the browser as
+// 401: the page treats that as an expired board session and goes to /login.
+func TestPagerDuty401IsNotSessionExpiry(t *testing.T) {
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	srv.Actions = &fakeActions{err: &pagerduty.APIError{StatusCode: http.StatusUnauthorized, Message: "Unauthorized"}}
+	r := postForm("/incidents/A/acknowledge", nil)
+	r.Header.Set("Accept", "application/json")
+	if rec, _ := do(srv, r); rec.Code != http.StatusBadGateway {
+		t.Errorf("want 502, got %d", rec.Code)
+	}
+}
+
+func TestThemeFromCookie(t *testing.T) {
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(html, `<html lang="en">`) || !strings.Contains(html, `class="seg-opt on" data-theme-set="auto"`) {
+		t.Error("no cookie: Auto, no data-theme")
+	}
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set("Cookie", "pdboard_theme=light")
+	_, html = do(srv, r)
+	if !strings.Contains(html, `<html lang="en" data-theme="light">`) || !strings.Contains(html, `class="seg-opt on" data-theme-set="light"`) ||
+		!strings.Contains(html, `/static/theme.js`) {
+		t.Error("light cookie: data-theme=light and Light selected")
+	}
+}

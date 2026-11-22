@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en"{{with .Theme}} data-theme="{{.}}"{{end}}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <noscript><meta http-equiv="refresh" content="{{.RefreshSeconds}}"></noscript>
+  <title>PD Board · {{.ActiveLabel}}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-refresh="{{.RefreshSeconds}}">
+<header class="top">
+  <h1>PD Board</h1>
+  <div class="top-status">
+    {{if .UpdatedAt}}<span>Updated {{.UpdatedAt}} <span class="muted">({{.TimeZone}})</span></span>{{end}}
+    <span class="muted">auto-refresh {{.RefreshSeconds}}s</span>
+    <form method="post" action="/refresh" class="refresh-form">
+      <input type="hidden" name="back" value="{{.Self}}">
+      <button type="submit" class="act" title="Fetch the latest incidents from PagerDuty now">{{template "icon-refresh"}}<span class="act-label">Refresh</span></button>
+    </form>
+    <span class="seg theme-switch" role="group" aria-label="Theme">
+      <button type="button" class="seg-opt{{if not .Theme}} on{{end}}" data-theme-set="auto" aria-pressed="{{if not .Theme}}true{{else}}false{{end}}" title="Follow the system setting">{{template "icon-auto"}}Auto</button>
+      <button type="button" class="seg-opt{{if eq .Theme "light"}} on{{end}}" data-theme-set="light" aria-pressed="{{if eq .Theme "light"}}true{{else}}false{{end}}">{{template "icon-sun"}}Light</button>
+      <button type="button" class="seg-opt{{if eq .Theme "dark"}} on{{end}}" data-theme-set="dark" aria-pressed="{{if eq .Theme "dark"}}true{{else}}false{{end}}">{{template "icon-moon"}}Dark</button>
+    </span>
+    {{if .User}}
+    <span class="top-user">
+      <span class="top-user-name">{{template "icon-user"}}{{.User}}</span>
+      <form method="post" action="/logout" class="logout-form">
+        <button type="submit" class="act">{{template "icon-logout"}}<span class="act-label">Sign out</span></button>
+      </form>
+    </span>
+    {{end}}
+  </div>
+</header>
+
+{{if .Err}}
+<div class="alert" role="alert">
+  <strong>PagerDuty refresh failed at {{.ErrAt}}:</strong> {{.Err}}
+  {{if .UpdatedAt}}<span class="muted">— showing data from {{.UpdatedAt}}</span>{{end}}
+</div>
+{{end}}
+
+<div class="tabbar">
+<nav class="tabs" aria-label="Incident tabs">
+  {{range .Tabs}}
+  {{if .GroupID}}
+  <span class="tab-group{{if .Active}} active{{end}}">
+    <a href="{{.URL}}" class="tab tab-{{.Key}}{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}} title="Pattern: {{.Pattern}}">
+      {{.Label}} <span class="count">{{.Count}}</span>
+    </a>
+    <button type="button" class="tab-x group-edit" data-id="{{.GroupID}}" data-name="{{.Label}}" data-pattern="{{.Pattern}}" title="Edit group" aria-label="Edit group {{.Label}}">{{template "icon-edit"}}</button>
+    <form method="post" action="/groups/{{.GroupID}}/delete" class="tab-del">
+      <input type="hidden" name="back" value="{{$.Self}}">
+      <button type="submit" class="tab-x" title="Delete group" aria-label="Delete group {{.Label}}">&times;</button>
+    </form>
+  </span>
+  {{else}}
+  <a href="{{.URL}}" class="tab tab-{{.Key}}{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}}>
+    {{.Label}} <span class="count">{{.Count}}</span>
+  </a>
+  {{end}}
+  {{end}}
+</nav>
+</div>
+
+<div class="group-mode" role="group" aria-label="Show groups as">
+  <span class="muted">Groups</span>
+  <span class="seg">
+    <a href="{{.ModeTabsURL}}" class="seg-opt{{if eq .GroupMode "tabs"}} on{{end}}"{{if eq .GroupMode "tabs"}} aria-current="true"{{end}}>{{template "icon-tabs"}}Tabs</a>
+    <a href="{{.ModeRowsURL}}" class="seg-opt{{if eq .GroupMode "rows"}} on{{end}}"{{if eq .GroupMode "rows"}} aria-current="true"{{end}}>{{template "icon-rows"}}Rows</a>
+  </span>
+</div>
+
+<main>
+{{if .Loading}}
+  <p class="empty">{{if .Err}}No data yet.{{else}}Loading incidents from PagerDuty…{{end}}</p>
+{{else if not .Rows}}
+  <p class="empty">No open incidents here.</p>
+{{else}}
+  {{if .ActionsEnabled}}
+  <div class="bulk-bar" hidden>
+    <span class="bulk-count"></span>
+    <button type="button" class="act act-ack bulk-act" data-action="acknowledge">{{template "icon-check"}}<span class="act-label">Acknowledge</span> <span class="bulk-n"></span></button>
+    <button type="button" class="act act-resolve bulk-act" data-action="resolve">{{template "icon-circle-check"}}<span class="act-label">Resolve</span> <span class="bulk-n"></span></button>
+    <button type="button" class="bulk-clear">Clear</button>
+  </div>
+  {{end}}
+  <table class="incidents">
+    <thead>
+      <tr>
+        {{if .ActionsEnabled}}<th class="col-select"><label class="select-hit"><input type="checkbox" class="select-all" aria-label="Select all incidents in this tab"></label></th>{{end}}
+        {{range .Headers}}
+        <th{{if .Class}} class="{{.Class}}"{{end}}{{if .AriaSort}} aria-sort="{{.AriaSort}}"{{end}}>
+          {{if .URL}}<a class="sort{{if .Indicator}} sorted{{end}}" href="{{.URL}}">{{.Label}}<span class="sort-ind" aria-hidden="true">{{or .Indicator "↕"}}</span></a>{{else}}{{.Label}}{{end}}
+        </th>
+        {{end}}
+      </tr>
+    </thead>
+    <tbody>
+    {{range .Items}}
+    {{if .Group}}{{with .Group}}
+      <tr class="group-row" data-group-row="{{.ID}}" tabindex="0" aria-expanded="false" aria-label="Group {{.Name}}, {{len .Members}} incidents">
+        {{if $.ActionsEnabled}}<td class="select"><label class="select-hit"><input type="checkbox" class="group-select" aria-label="Select all incidents in group {{.Name}}"></label></td>{{end}}
+        <td><span class="urgency urgency-{{.Urgency}}">{{.Urgency}}</span></td>
+        <td class="title">
+          <div class="group-head">
+            <span class="group-chev">{{template "icon-chevron"}}</span><span class="title-text">{{.Name}}</span>
+            <span class="group-count">{{len .Members}} {{if eq (len .Members) 1}}incident{{else}}incidents{{end}}</span>
+            <span class="group-pattern">{{.Pattern}}</span>
+          </div>
+          <div class="row-actions">
+            {{if $.ActionsEnabled}}
+            <button type="button" class="act act-ack group-act" data-action="acknowledge"{{if not .AckN}} disabled{{end}}>{{template "icon-check"}}<span class="act-label">Acknowledge</span> <span class="bulk-n">{{.AckN}}</span></button>
+            <button type="button" class="act act-resolve group-act" data-action="resolve">{{template "icon-circle-check"}}<span class="act-label">Resolve</span> <span class="bulk-n">{{len .Members}}</span></button>
+            {{end}}
+            <button type="button" class="act act-group group-edit" data-id="{{.ID}}" data-name="{{.Name}}" data-pattern="{{.Pattern}}" title="Edit group">{{template "icon-edit"}}Edit</button>
+            <form method="post" action="/groups/{{.ID}}/delete" class="ungroup-form">
+              <input type="hidden" name="back" value="{{$.Self}}">
+              <button type="submit" class="act act-group" title="Delete the group; its incidents become normal rows">{{template "icon-x"}}Ungroup</button>
+            </form>
+          </div>
+        </td>
+        <td class="created"><span class="age">{{.Latest}}</span></td>
+        <td class="assignees">{{if .Assigned}}<span>{{.Assigned}}</span>{{else}}<span class="muted">Unassigned</span>{{end}}</td>
+      </tr>
+      {{range .Members}}{{template "incident-row" rowCtx . $}}{{end}}
+    {{end}}{{else}}{{template "incident-row" rowCtx .Row $}}{{end}}
+    {{end}}
+    </tbody>
+  </table>
+{{end}}
+</main>
+
+<dialog id="incident-dialog" class="dialog" aria-labelledby="incident-title">
+  <div class="dialog-shell">
+    <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close">&times;</button></form>
+    <div class="dialog-body"></div>
+  </div>
+</dialog>
+{{define "incident-row"}}{{$p := .Page}}{{with .Row}}
+      <tr class="row{{if .Parent}} child{{end}}" data-incident="{{.ID}}" data-status="{{.Status}}" data-urgency="{{.Urgency}}" data-group="{{.Group}}"{{if .Parent}} data-parent="{{.Parent}}" hidden{{end}}{{if .URL}} data-url="{{.URL}}"{{end}} tabindex="0" aria-label="Show details: {{.Title}}">
+        {{if $p.ActionsEnabled}}<td class="select"><label class="select-hit"><input type="checkbox" class="row-select" aria-label="Select #{{.Number}} {{.Title}}"></label></td>{{end}}
+        <td><span class="urgency urgency-{{.Urgency}}">{{.Urgency}}</span></td>
+        <td class="title">
+          <div><span class="title-text">{{.Title}}</span>{{if .Number}}<span class="num">#{{.Number}}</span>{{end}}</div>
+          <div class="row-actions">
+            {{if eq .Status "acknowledged"}}
+            <span class="acked">{{template "icon-check"}}Acked</span>
+            {{else if $p.ActionsEnabled}}
+            <form method="post" action="/incidents/{{.ID}}/acknowledge" class="ack-form">
+              <input type="hidden" name="back" value="{{$p.Self}}">
+              <button type="submit" class="act act-ack">{{template "icon-check"}}<span class="act-label">Acknowledge</span></button>
+            </form>
+            {{end}}
+            {{if $p.ActionsEnabled}}
+            <form method="post" action="/incidents/{{.ID}}/resolve" class="resolve-form">
+              <input type="hidden" name="back" value="{{$p.Self}}">
+              <button type="submit" class="act act-resolve">{{template "icon-circle-check"}}<span class="act-label">Resolve</span></button>
+            </form>
+            {{end}}
+            {{if .GroupPattern}}
+            <button type="button" class="act act-group group-btn" data-pattern="{{.GroupPattern}}" data-name="{{.GroupName}}" title="Group incidents with a similar title">{{template "icon-group"}}Group</button>
+            {{end}}
+          </div>
+        </td>
+        <td class="created">
+          <time datetime="{{.CreatedISO}}">{{.Created}}</time>
+          <span class="age">{{.Age}}</span>
+        </td>
+        <td class="assignees">
+          {{range .Assignees}}<span>{{.Name}}</span>{{else}}<span class="muted">Unassigned</span>{{end}}
+        </td>
+      </tr>{{end}}{{end}}
+
+<template id="group-pop-tpl">
+  <form class="group-pop" method="post" action="/groups" autocomplete="off">
+    <input type="hidden" name="back" value="{{.Self}}">
+    <label class="pop-field">
+      <span class="pop-label">Title pattern <span class="muted">(* = anything, | = or)</span></span>
+      <input name="pattern" class="pop-input mono" spellcheck="false" required>
+    </label>
+    <label class="pop-field">
+      <span class="pop-label">Group name</span>
+      <input name="name" class="pop-input" maxlength="40" required>
+    </label>
+    <div class="pop-foot">
+      <span class="pop-count muted"></span>
+      <button type="submit" class="act act-primary">Create group</button>
+    </div>
+  </form>
+</template>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script src="/static/theme.js" defer></script>
+<script src="/static/app.js" defer></script>
+</body>
+</html>

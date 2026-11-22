@@ -1,0 +1,101 @@
+{{define "link"}}{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Name}}</a>{{else}}{{.Name}}{{end}}{{end}}
+{{- if .ErrorTitle}}
+<div class="dialog-error">
+  <h2>{{.ErrorTitle}}</h2>
+  {{if .Error}}<p>{{.Error}}</p>{{end}}
+</div>
+{{- else}}
+<header class="inc-head">
+  <div class="badges">
+    <span class="urgency urgency-{{.Urgency}}">{{.Urgency}}</span>
+    <span class="status status-{{.Status}}">{{.Status}}</span>
+    {{if .Priority}}<span class="priority">{{.Priority}}</span>{{end}}
+    {{if .Number}}<span class="num">#{{.Number}}</span>{{end}}
+  </div>
+  <h2 id="incident-title">{{.Title}}</h2>
+  {{if .Description}}<p class="desc">{{.Description}}</p>{{end}}
+  {{if .URL}}<a class="btn" href="{{.URL}}" target="_blank" rel="noopener">Open in PagerDuty ↗</a>{{end}}
+</header>
+
+<section class="inc-section">
+  <dl class="facts">
+    <dt>Service</dt><dd>{{template "link" .Service}}</dd>
+    {{with .EscalationPolicy}}<dt>Escalation policy</dt><dd>{{template "link" .}}</dd>{{end}}
+    {{if .Teams}}<dt>Teams</dt><dd>{{range $i, $t := .Teams}}{{if $i}}, {{end}}{{template "link" $t}}{{end}}</dd>{{end}}
+    <dt>Assigned to</dt>
+    <dd>
+      {{range .Assignees}}<div>{{template "link" .Link}} <span class="muted">since {{.At}}</span></div>
+      {{else}}<span class="muted">Unassigned</span>{{end}}
+      {{if .AssignedVia}}<div class="muted small">via {{.AssignedVia}}</div>{{end}}
+    </dd>
+    {{if .Acks}}<dt>Acknowledged by</dt>
+    <dd>{{range .Acks}}<div>{{template "link" .Link}} <span class="muted">at {{.At}}</span></div>{{end}}</dd>{{end}}
+    <dt>Created</dt><dd>{{.Created}} <span class="muted">{{.CreatedAge}}</span></dd>
+    {{if .LastChange}}<dt>Last status change</dt><dd>{{.LastChange}}{{if .LastChangeBy}} <span class="muted">by {{.LastChangeBy}}</span>{{end}}</dd>{{end}}
+    {{if .Resolved}}<dt>Resolved</dt><dd>{{.Resolved}}</dd>{{end}}
+    <dt>Alerts</dt><dd>{{.AlertCounts.All}} total · {{.AlertCounts.Triggered}} triggered · {{.AlertCounts.Resolved}} resolved</dd>
+    {{if .IncidentType}}<dt>Incident type</dt><dd>{{.IncidentType}}</dd>{{end}}
+    {{if .IncidentKey}}<dt>Incident key</dt><dd><code>{{.IncidentKey}}</code></dd>{{end}}
+    <dt>ID</dt><dd><code>{{.ID}}</code></dd>
+  </dl>
+</section>
+
+<section class="inc-section">
+  <h3>Alerts <span class="count">{{len .Alerts}}{{if .AlertsMore}}+{{end}}</span></h3>
+  {{if .AlertsErr}}<p class="section-error">Could not load alerts: {{.AlertsErr}}</p>{{end}}
+  {{range $i, $a := .Alerts}}
+  <details class="alert-item"{{if eq $i 0}} open{{end}}>
+    <summary>
+      {{if .Severity}}<span class="sev sev-{{.Severity}}">{{.Severity}}</span>{{end}}
+      <span class="alert-summary">{{.Summary}}</span>
+      <span class="muted small">{{.Status}}{{if .Suppressed}} · suppressed{{end}} · {{.Created}}</span>
+    </summary>
+    <div class="alert-body">
+      <dl class="facts compact">
+        {{if .Service.Name}}<dt>Service</dt><dd>{{template "link" .Service}}</dd>{{end}}
+        {{if .Integration}}<dt>Integration</dt><dd>{{.Integration}}</dd>{{end}}
+        {{if .AlertKey}}<dt>Alert key</dt><dd><code>{{.AlertKey}}</code></dd>{{end}}
+        {{if .URL}}<dt>Alert</dt><dd><a href="{{.URL}}" target="_blank" rel="noopener">open in PagerDuty ↗</a></dd>{{end}}
+      </dl>
+      {{if .Links}}<div class="ctx-links">{{range .Links}}{{template "link" .}}{{end}}</div>{{end}}
+      {{if .Details}}
+      <table class="details">
+        {{range .Details}}<tr><th>{{.Key}}</th><td>{{if .Pre}}<pre>{{.Value}}</pre>{{else}}{{.Value}}{{end}}</td></tr>{{end}}
+      </table>
+      {{end}}
+      {{if .DetailsRaw}}<pre class="details-raw">{{.DetailsRaw}}</pre>{{end}}
+    </div>
+  </details>
+  {{else}}{{if not .AlertsErr}}<p class="muted">No alerts.</p>{{end}}{{end}}
+  {{if .AlertsMore}}<p class="muted small">Showing the latest {{len .Alerts}} alerts.</p>{{end}}
+</section>
+
+<section class="inc-section">
+  <h3>Notes <span class="count">{{len .Notes}}</span></h3>
+  {{if .NotesErr}}<p class="section-error">Could not load notes: {{.NotesErr}}</p>{{end}}
+  {{range .Notes}}
+  <div class="note">
+    <div class="muted small"><strong>{{.Author}}</strong> · {{.Created}}</div>
+    <div class="note-content">{{.Content}}</div>
+  </div>
+  {{else}}{{if not .NotesErr}}<p class="muted">No notes.</p>{{end}}{{end}}
+</section>
+
+<section class="inc-section">
+  <h3>Timeline</h3>
+  {{if .LogErr}}<p class="section-error">Could not load timeline: {{.LogErr}}</p>{{end}}
+  {{if .Log}}
+  <ol class="timeline">
+    {{range .Log}}
+    <li class="tl-{{.Kind}}">
+      <span class="tl-time">{{.Time}}</span>
+      <span class="tl-text">{{.Summary}}{{if .Note}}<span class="tl-note">{{.Note}}</span>{{end}}</span>
+    </li>
+    {{end}}
+  </ol>
+  {{if .LogMore}}<p class="muted small">Showing the latest {{len .Log}} entries.</p>{{end}}
+  {{else}}{{if not .LogErr}}<p class="muted">No timeline entries.</p>{{end}}{{end}}
+</section>
+
+<p class="muted small fetched">Loaded from PagerDuty at {{.FetchedAt}}</p>
+{{- end}}
