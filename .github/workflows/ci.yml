@@ -1,0 +1,169 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"] # v1.2.3 also publishes image tags 1.2.3 and 1.2
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or PR cancels the run still in progress.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.26" # latest 1.26.x, same line as golang:1.26-alpine in docker/Dockerfile
+  IMAGE: ghcr.io/${{ github.repository }} # GitHub Container Registry, linked to this repo
+
+jobs:
+  test:
+    name: Format, vet, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache-dependency-path: src/go.sum
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::These files need gofmt -w:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go mod tidy
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum || { echo "::error::go.mod/go.sum are not tidy: run 'go mod tidy' in src/"; exit 1; }
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test -race -count=1 ./...
+
+  vulncheck:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache-dependency-path: src/go.sum
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [test, vulncheck]
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io with the built-in GITHUB_TOKEN
+    # Pull requests only build and smoke-test; pushes to main and v* tags publish.
+    env:
+      PUBLISH: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build for the smoke test
+        uses: docker/build-push-action@v7
+        with:
+          context: src
+          file: docker/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: pdboard:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Start the image the way compose does (read-only root, a volume on
+      # /data, local sign-in) and check /healthz and the login page.
+      - name: Smoke test
+        run: |
+          docker run -d --name pdboard --read-only -v pdboard-ci-data:/data -p 8080:8080 \
+            -e BOARD_USERNAME=ci -e BOARD_PASSWORD=ci-password pdboard:ci
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8080/healthz && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/healthz
+          code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/login)"
+          [ "$code" = 200 ] || { echo "::error::/login returned $code"; exit 1; }
+          code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)"
+          [ "$code" = 303 ] || { echo "::error::/ without a session returned $code, want 303 to /login"; exit 1; }
+
+      - name: Container logs
+        if: always()
+        run: docker logs pdboard || true
+
+      - name: Log in to ghcr.io
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Same Dockerfile, amd64 + arm64 (Go cross-compiles, no emulation);
+      # the amd64 layers come from the cache of the build above.
+      - name: Push to ghcr.io
+        if: env.PUBLISH == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: src
+          file: docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Published tags
+        if: env.PUBLISH == 'true'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          {
+            echo "### Image pushed"
+            echo '```'
+            echo "$TAGS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

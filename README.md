@@ -1,6 +1,8 @@
 # pd_board
 
-Web board for open PagerDuty incidents (Go, stdlib only, Docker).
+[![CI](https://github.com/alex-omk/pd_board/actions/workflows/ci.yml/badge.svg)](https://github.com/alex-omk/pd_board/actions/workflows/ci.yml)
+
+Web board for open PagerDuty incidents (Go, Docker).
 
 The backend polls `GET /incidents` (`statuses[]=triggered,acknowledged`, `date_range=all`,
 filtered by `PD_TEAM_IDS`) every `PD_POLL_INTERVAL` and keeps the result in memory;
@@ -208,3 +210,33 @@ cd src && go test ./...
 ```
 
 Without compose: `docker build -f docker/Dockerfile -t pdboard:local src`.
+
+## CI
+
+`.github/workflows/ci.yml` runs on every push to `main`, on pull requests and by hand
+(Actions → CI → Run workflow):
+
+- **Format, vet, tests**: `gofmt`, `go mod tidy` must change nothing, `go vet`,
+  `go test -race`, on the latest Go 1.26.x.
+- **Known vulnerabilities**: `govulncheck` on the code and its dependencies.
+- **Docker image** (after both jobs above pass): builds `docker/Dockerfile` with layer
+  caching, starts it read-only with a volume on `/data` and a local sign-in, and checks
+  `/healthz`, `/login` and the redirect to the login page. On pull requests it stops here.
+- **Publish**: on pushes to `main` and `v*` tags the image is pushed to GitHub Container
+  Registry as `ghcr.io/alex-omk/pd_board`, for `linux/amd64` and `linux/arm64`. Nothing has
+  to be created by hand: the workflow logs in with the built-in `GITHUB_TOKEN`
+  (`packages: write`) and the first push creates the package, linked to this repository.
+
+| Event | Image tags |
+|---|---|
+| push to `main` | `latest`, `sha-<short commit>` |
+| tag `v1.2.3` | `1.2.3`, `1.2`, `sha-<short commit>` |
+
+A new package usually starts **private**. To pull it without logging in, open the package
+(repository page → Packages → pd_board → Package settings) and change its visibility to
+public. Otherwise log in first with a personal access token that has `read:packages`:
+
+```bash
+echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
+docker pull ghcr.io/alex-omk/pd_board:latest
+```
