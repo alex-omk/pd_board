@@ -7,13 +7,16 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
 	DefaultAPIURL       = "https://api.pagerduty.com"
-	DefaultListenAddr   = ":8080"
+	DefaultBoardPort    = 8080
+	DefaultMetricsPort  = 9090
+	MaxShutdownDelay    = time.Minute
 	DefaultPollInterval = 30 * time.Second
 	MinPollInterval     = 5 * time.Second
 )
@@ -21,14 +24,19 @@ const (
 type Config struct {
 	// PD_API_KEY is not read: users who sign in with a password or OIDC enter
 	// a key in the browser after signing in, and it is kept in memory only.
-	IgnoredAPIKey bool           // PD_API_KEY is set in the environment (ignored, warned about)
-	APIURL        string         // PD_API_URL
-	TeamIDs       []string       // PD_TEAM_IDS, comma/space separated
-	PollInterval  time.Duration  // PD_POLL_INTERVAL
-	ListenAddr    string         // LISTEN_ADDR
-	Location      *time.Location // BOARD_TIMEZONE
-	GroupsFile    string         // GROUPS_FILE; empty = keep groups in memory only
-	FromEmail     string         // PD_FROM_EMAIL; only needed with an account-level API key
+	IgnoredAPIKey bool          // PD_API_KEY is set in the environment (ignored, warned about)
+	APIURL        string        // PD_API_URL
+	TeamIDs       []string      // PD_TEAM_IDS, comma/space separated
+	PollInterval  time.Duration // PD_POLL_INTERVAL
+	BoardPort     int           // BOARD_PORT: the board, /livez, /readyz
+	// BOARD_TIMEZONE is not read: each user picks a time zone (or Auto, the
+	// browser's) in the board header.
+	IgnoredTimezone   bool
+	DBFile            string        // DB_FILE: SQLite with per-user settings; empty = in memory
+	MetricsPort       int           // METRICS_PORT: Prometheus /metrics
+	ShutdownDelay     time.Duration // SHUTDOWN_DELAY: wait after readiness turns 503 before stopping
+	IgnoredGroupsFile bool          // GROUPS_FILE is set (no longer used)
+	FromEmail         string        // PD_FROM_EMAIL; only needed with an account-level API key
 
 	// Sign-in. At least one method must be configured; with both, the login
 	// page offers both.
@@ -37,7 +45,7 @@ type Config struct {
 	OIDC          *OIDC         // OIDC_* ; nil = no OIDC sign-in
 	PDOAuth       *PDOAuth      // PD_OAUTH_* ; nil = no "Sign in with PagerDuty"
 	BoardURL      string        // BOARD_URL, public URL of the board (required with OIDC)
-	SessionSecret string        // SESSION_SECRET; empty = generated and kept next to GROUPS_FILE
+	SessionSecret string        // SESSION_SECRET; empty = generated and kept next to DB_FILE
 	SessionTTL    time.Duration // SESSION_TTL
 }
 
@@ -77,6 +85,19 @@ const (
 	DefaultProviderName = "Authentik"
 )
 
+// Port reads a port number (1-65535) from the environment, def if unset.
+func Port(getenv func(string) string, key string, def int) (int, error) {
+	v := strings.TrimSpace(getenv(key))
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > 65535 {
+		return def, fmt.Errorf("%s must be a port number (1-65535), e.g. %d; got %q", key, def, v)
+	}
+	return n, nil
+}
+
 // FromEnv reads the configuration from the process environment.
 func FromEnv() (Config, error) {
 	return load(os.Getenv)
@@ -91,12 +112,12 @@ func load(getenv func(string) string) (Config, error) {
 	}
 
 	c := Config{
-		IgnoredAPIKey: strings.TrimSpace(getenv("PD_API_KEY")) != "",
-		APIURL:        strings.TrimRight(get("PD_API_URL", DefaultAPIURL), "/"),
-		TeamIDs:       SplitList(getenv("PD_TEAM_IDS")),
-		ListenAddr:    get("LISTEN_ADDR", DefaultListenAddr),
-		GroupsFile:    strings.TrimSpace(getenv("GROUPS_FILE")),
-		FromEmail:     strings.TrimSpace(getenv("PD_FROM_EMAIL")),
+		IgnoredAPIKey:     strings.TrimSpace(getenv("PD_API_KEY")) != "",
+		APIURL:            strings.TrimRight(get("PD_API_URL", DefaultAPIURL), "/"),
+		TeamIDs:           SplitList(getenv("PD_TEAM_IDS")),
+		DBFile:            strings.TrimSpace(getenv("DB_FILE")),
+		IgnoredGroupsFile: strings.TrimSpace(getenv("GROUPS_FILE")) != "",
+		FromEmail:         strings.TrimSpace(getenv("PD_FROM_EMAIL")),
 	}
 
 	var errs []error
@@ -113,11 +134,26 @@ func load(getenv func(string) string) (Config, error) {
 	}
 	c.PollInterval = interval
 
-	loc, err := time.LoadLocation(get("BOARD_TIMEZONE", "UTC"))
-	if err != nil {
-		errs = append(errs, fmt.Errorf("BOARD_TIMEZONE: %w", err))
+	c.IgnoredTimezone = strings.TrimSpace(getenv("BOARD_TIMEZONE")) != ""
+
+	var perr error
+	if c.BoardPort, perr = Port(getenv, "BOARD_PORT", DefaultBoardPort); perr != nil {
+		errs = append(errs, perr)
 	}
-	c.Location = loc
+	if c.MetricsPort, perr = Port(getenv, "METRICS_PORT", DefaultMetricsPort); perr != nil {
+		errs = append(errs, perr)
+	}
+	if c.BoardPort == c.MetricsPort {
+		errs = append(errs, fmt.Errorf("BOARD_PORT and METRICS_PORT must differ (both %d)", c.BoardPort))
+	}
+	delay, err := time.ParseDuration(get("SHUTDOWN_DELAY", "0s"))
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SHUTDOWN_DELAY: %w", err))
+	case delay < 0 || delay > MaxShutdownDelay:
+		errs = append(errs, fmt.Errorf("SHUTDOWN_DELAY must be between 0s and %s", MaxShutdownDelay))
+	}
+	c.ShutdownDelay = delay
 
 	errs = append(errs, loadAuth(&c, getenv, get)...)
 	return c, errors.Join(errs...)

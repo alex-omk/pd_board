@@ -1,8 +1,8 @@
 package groups
 
 import (
-	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestSuggest(t *testing.T) {
@@ -60,11 +60,7 @@ func TestCompile(t *testing.T) {
 }
 
 func TestStore(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "filters.json")
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewStore()
 	a, err := s.Add("Disk usage", "Disk usage *")
 	if err != nil || !ValidID(a.ID) {
 		t.Fatalf("Add = %+v, %v", a, err)
@@ -76,44 +72,35 @@ func TestStore(t *testing.T) {
 	if _, err := s.Add("All", "*"); err == nil {
 		t.Error("too broad pattern must fail")
 	}
-
-	again, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	all := again.All()
+	all, _ := s.All()
 	if len(all) != 2 || all[0].ID != a.ID || all[1].ID != b.ID || !all[0].Matches("disk usage 85%") {
-		t.Fatalf("reloaded = %+v", all)
+		t.Fatalf("all = %+v", all)
 	}
-
-	if err := again.Remove(a.ID); err != nil {
-		t.Fatal(err)
-	}
-	if third, _ := Open(path); len(third.All()) != 1 || third.All()[0].ID != b.ID {
-		t.Fatalf("after remove = %+v", third.All())
-	}
-}
-
-func TestUpdate(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "groups.json")
-	s, _ := Open(path)
-	a, _ := s.Add("Disk", "Disk *")
-	b, _ := s.Add("Certs", "Cert *")
 
 	g, err := s.Update(a.ID, " Cloud ", "*aws*|*gcp*")
 	if err != nil || g.Name != "Cloud" || g.Pattern != "*aws*|*gcp*" || !g.Matches("AWS RDS down") {
 		t.Fatalf("Update = %+v, %v", g, err)
 	}
-	if _, err := s.Update(a.ID, "x", "*"); err == nil {
-		t.Error("too broad pattern must fail")
-	}
 	if _, err := s.Update("deadbeef", "x", "x*"); err != ErrNotFound {
 		t.Errorf("unknown id: %v", err)
 	}
+	if err := s.Remove(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := s.All(); len(all) != 1 || all[0].ID != b.ID {
+		t.Fatalf("after remove = %+v", all)
+	}
+}
 
-	again, _ := Open(path)
-	all := again.All()
-	if len(all) != 2 || all[0].ID != a.ID || all[0].Name != "Cloud" || !all[0].Matches("gcp node") || all[1].ID != b.ID {
-		t.Fatalf("after reopen: %+v", all) // order kept, change persisted
+func TestRestore(t *testing.T) {
+	g, err := Restore("0a1b2c3d", "Cloud", "*aws*|*gcp*", time.Unix(0, 0))
+	if err != nil || !g.Matches("gcp node down") {
+		t.Fatalf("Restore = %+v, %v", g, err)
+	}
+	if _, err := Restore("0a1b2c3d", "Bad", "*", time.Unix(0, 0)); err == nil {
+		t.Error("a stored bad pattern must fail")
+	}
+	if n, p, err := Validate(" Disk ", " Disk * "); err != nil || n != "Disk" || p != "Disk *" {
+		t.Errorf("Validate = %q %q %v", n, p, err)
 	}
 }

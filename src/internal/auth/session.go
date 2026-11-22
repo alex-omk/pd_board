@@ -61,8 +61,9 @@ func (s signer) decode(value string, v any) error {
 // nothing secret goes in here.
 type session struct {
 	Name    string `json:"n"`           // display name
-	Subject string `json:"s"`           // username (local) or OIDC sub
-	Method  string `json:"m"`           // methodLocal or methodOIDC
+	Subject string `json:"s"`           // what the logs call the user (username, email)
+	ID      string `json:"u"`           // stable user ID within the method: profile key
+	Method  string `json:"m"`           // methodLocal, methodOIDC or methodPD
 	Expires int64  `json:"e"`           // unix seconds
 	Key     string `json:"k,omitempty"` // local: fingerprint of the credentials
 	SID     string `json:"i,omitempty"` // pagerduty: key of the in-memory token

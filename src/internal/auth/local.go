@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"net/http"
+	"pdboard/internal/metrics"
 	"sync"
 	"time"
 )
@@ -30,6 +31,7 @@ func (a *Auth) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !a.limiter.allow(ip, a.now()) {
 		a.opt.Log.Warn("login blocked: too many attempts", "ip", ip)
+		metrics.Logins.WithLabelValues(methodLocal, "blocked").Inc()
 		page.Error = "Too many failed attempts. Try again in a few minutes."
 		a.renderLogin(w, r, http.StatusTooManyRequests, page)
 		return
@@ -37,12 +39,13 @@ func (a *Auth) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 	if !a.checkLocal(username, r.FormValue("password")) {
 		a.limiter.fail(ip, a.now())
 		a.opt.Log.Warn("login failed", "user", username, "ip", ip)
+		metrics.Logins.WithLabelValues(methodLocal, "failed").Inc()
 		page.Error = "Wrong username or password."
 		a.renderLogin(w, r, http.StatusUnauthorized, page)
 		return
 	}
 	a.limiter.reset(ip)
-	u := User{Name: a.opt.LocalUser, Subject: a.opt.LocalUser, Method: methodLocal}
+	u := User{Name: a.opt.LocalUser, Subject: a.opt.LocalUser, ID: a.opt.LocalUser, Method: methodLocal}
 	if err := a.startSession(w, r, u); err != nil {
 		a.opt.Log.Error("start session", "err", err)
 		page.Error = "Couldn't sign you in. Try again."
@@ -50,6 +53,7 @@ func (a *Auth) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.opt.Log.Info("signed in", "user", u.Subject, "method", methodLocal, "ip", ip)
+	metrics.Logins.WithLabelValues(methodLocal, "ok").Inc()
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 

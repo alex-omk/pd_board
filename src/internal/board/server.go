@@ -55,20 +55,27 @@ type Actions interface {
 	Resolve(ctx context.Context, id string) error
 }
 
-type GroupStore interface {
-	All() []groups.Group
+// Settings are one signed-in user's own board settings: their groups and
+// whether groups are shown as tabs or rows. Nothing here is shared.
+type Settings interface {
+	All() ([]groups.Group, error)
 	Add(name, pattern string) (groups.Group, error)
 	Update(id, name, pattern string) (groups.Group, error)
 	Remove(id string) error
+	GroupMode() (string, error)
+	SetGroupMode(mode string) error
+	TimeZone() (string, error) // IANA name, "" = Auto (the browser's zone)
+	SetTimeZone(tz string) error
 }
 
 type Deps struct {
 	Snapshots SnapshotSource
 	Details   DetailsSource
-	Groups    GroupStore
-	Actions   Actions
-	Location  *time.Location
-	Log       *slog.Logger
+	// Settings returns the settings of the user making the request.
+	Settings func(*http.Request) Settings
+	Actions  Actions
+	Location *time.Location // zone when the user has none and the browser didn't say
+	Log      *slog.Logger
 	// UserName returns the signed-in user's display name; nil = no sign-in.
 	UserName func(*http.Request) string
 }
@@ -104,16 +111,9 @@ func NewServer(d Deps) (*Server, error) {
 
 	s := &Server{Deps: d, tmpl: tmpl, now: time.Now}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", s.handleIndex)
-	mux.HandleFunc("GET /incidents/{id}", s.handleIncident)
-	mux.HandleFunc("POST /refresh", s.handleRefresh)
-	mux.HandleFunc("POST /incidents/bulk", s.handleBulk)
-	mux.HandleFunc("POST /incidents/{id}/acknowledge", s.handleStatus("acknowledge"))
-	mux.HandleFunc("POST /incidents/{id}/resolve", s.handleStatus("resolve"))
-	mux.HandleFunc("GET /groups/preview", s.handleGroupPreview)
-	mux.HandleFunc("POST /groups", s.handleGroupCreate)
-	mux.HandleFunc("POST /groups/{id}", s.handleGroupUpdate)
-	mux.HandleFunc("POST /groups/{id}/delete", s.handleGroupDelete)
+	for _, rt := range routes {
+		mux.HandleFunc(rt.pattern, rt.handler(s))
+	}
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("ok\n"))
@@ -125,6 +125,40 @@ func NewServer(d Deps) (*Server, error) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
 
+// routes are the board's pages and actions. RoutePattern names requests by
+// the same patterns (for metrics).
+var routes = []struct {
+	pattern string
+	handler func(*Server) http.HandlerFunc
+}{
+	{"GET /{$}", func(s *Server) http.HandlerFunc { return s.handleIndex }},
+	{"GET /incidents/{id}", func(s *Server) http.HandlerFunc { return s.handleIncident }},
+	{"POST /refresh", func(s *Server) http.HandlerFunc { return s.handleRefresh }},
+	{"POST /incidents/bulk", func(s *Server) http.HandlerFunc { return s.handleBulk }},
+	{"POST /incidents/{id}/acknowledge", func(s *Server) http.HandlerFunc { return s.handleStatus("acknowledge") }},
+	{"POST /incidents/{id}/resolve", func(s *Server) http.HandlerFunc { return s.handleStatus("resolve") }},
+	{"GET /groups/preview", func(s *Server) http.HandlerFunc { return s.handleGroupPreview }},
+	{"POST /groups", func(s *Server) http.HandlerFunc { return s.handleGroupCreate }},
+	{"POST /groups/{id}", func(s *Server) http.HandlerFunc { return s.handleGroupUpdate }},
+	{"POST /groups/{id}/delete", func(s *Server) http.HandlerFunc { return s.handleGroupDelete }},
+	{"POST /settings/timezone", func(s *Server) http.HandlerFunc { return s.handleTimeZone }},
+}
+
+var routeMux = func() *http.ServeMux {
+	m := http.NewServeMux()
+	for _, rt := range routes {
+		m.HandleFunc(rt.pattern, func(http.ResponseWriter, *http.Request) {})
+	}
+	return m
+}()
+
+// RoutePattern returns the board route pattern a request matches, or "" if
+// none (e.g. "GET /incidents/{id}" for GET /incidents/Q1ABC).
+func RoutePattern(r *http.Request) string {
+	_, pattern := routeMux.Handler(r)
+	return pattern
+}
+
 // StaticHandler serves the board's CSS/JS at /static/ without a board
 // behind it (the login and API key pages need them before any board exists).
 func StaticHandler() (http.Handler, error) {
@@ -135,23 +169,109 @@ func StaticHandler() (http.Handler, error) {
 	return http.StripPrefix("/static/", http.FileServerFS(static)), nil
 }
 
-// groupModeCookie remembers each browser's Groups: Tabs | Rows choice.
-const groupModeCookie = "pdboard_groups"
-
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	st := s.Settings(r)
 	q := r.URL.Query()
-	if m := q.Get("groups"); m == modeRows || m == modeTabs {
-		http.SetCookie(w, &http.Cookie{Name: groupModeCookie, Value: m, Path: "/", MaxAge: 365 * 24 * 3600, SameSite: http.SameSiteLaxMode, HttpOnly: true})
-	} else if c, err := r.Cookie(groupModeCookie); err == nil {
-		q.Set("groups", c.Value)
+	mode, err := st.GroupMode()
+	if err != nil {
+		s.Log.Error("load settings", "err", err)
 	}
-	data := buildPage(s.Snapshots.Snapshot(), s.Groups.All(), q, s.Snapshots.Interval(), s.Location, s.now())
+	// ?groups=tabs|rows (the switch) changes the user's saved choice.
+	if m := q.Get("groups"); m == modeRows || m == modeTabs {
+		if m != mode {
+			if err := st.SetGroupMode(m); err != nil {
+				s.Log.Error("save group mode", "err", err)
+			}
+		}
+	} else {
+		q.Set("groups", mode)
+	}
+	gl, err := st.All()
+	if err != nil {
+		s.Log.Error("load groups", "err", err)
+		http.Error(w, "Couldn't load your groups. Try again.", http.StatusInternalServerError)
+		return
+	}
+	loc, auto := s.location(r, st)
+	data := buildPage(s.Snapshots.Snapshot(), gl, q, s.Snapshots.Interval(), loc, s.now())
+	data.TZAuto = auto
 	data.ActionsEnabled = s.Actions != nil
 	if s.UserName != nil {
 		data.User = s.UserName(r)
 	}
 	data.Theme = theme.FromRequest(r)
 	s.render(w, http.StatusOK, "index.html", data)
+}
+
+// tzCookie is set by /static/theme.js to the browser's IANA time zone.
+const tzCookie = "pdboard_tz"
+
+var zones sync.Map // IANA name -> *time.Location; only valid names get in
+
+// zoneAliases maps old IANA names that browsers still report to the current
+// ones (keep in sync with tzAliases in app.js and theme.js).
+var zoneAliases = map[string]string{
+	"Europe/Kiev":       "Europe/Kyiv",
+	"Europe/Uzhgorod":   "Europe/Kyiv",
+	"Europe/Zaporozhye": "Europe/Kyiv",
+	"Asia/Calcutta":     "Asia/Kolkata",
+	"Asia/Saigon":       "Asia/Ho_Chi_Minh",
+	"Asia/Katmandu":     "Asia/Kathmandu",
+	"Asia/Rangoon":      "Asia/Yangon",
+}
+
+func canonicalZone(name string) string {
+	if a, ok := zoneAliases[name]; ok {
+		return a
+	}
+	return name
+}
+
+func loadZone(name string) (*time.Location, bool) {
+	name = canonicalZone(name)
+	if name == "" || name == "Local" {
+		return nil, false
+	}
+	if l, ok := zones.Load(name); ok {
+		return l.(*time.Location), true
+	}
+	l, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, false
+	}
+	zones.Store(name, l)
+	return l, true
+}
+
+// location is the zone to show times in: the one the user picked, else the
+// browser's (Auto), else the fallback. auto reports that it isn't picked.
+func (s *Server) location(r *http.Request, st Settings) (loc *time.Location, auto bool) {
+	tz, err := st.TimeZone()
+	if err != nil {
+		s.Log.Error("load time zone", "err", err)
+	}
+	if l, ok := loadZone(tz); ok {
+		return l, false
+	}
+	if c, err := r.Cookie(tzCookie); err == nil {
+		if l, ok := loadZone(c.Value); ok {
+			return l, true
+		}
+	}
+	if s.Location != nil {
+		return s.Location, true
+	}
+	return time.UTC, true
+}
+
+// handleTimeZone saves the user's time zone (tz=<IANA name>, empty = Auto).
+func (s *Server) handleTimeZone(w http.ResponseWriter, r *http.Request) {
+	tz := canonicalZone(strings.TrimSpace(r.FormValue("tz")))
+	if err := s.Settings(r).SetTimeZone(tz); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Couldn't save the time zone: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"tz": tz})
 }
 
 // handleGroupPreview tells the Group popup how many open incidents a pattern
@@ -168,7 +288,11 @@ func (s *Server) handleGroupPreview(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"error": err.Error()})
 		return
 	}
-	gl := s.Groups.All()
+	gl, err := s.Settings(r).All()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Couldn't load your groups"})
+		return
+	}
 	if i := slices.IndexFunc(gl, func(g groups.Group) bool { return g.ID == id }); i >= 0 {
 		gl[i] = draft
 	} else {
@@ -191,7 +315,7 @@ func (s *Server) handleGroupUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid group ID"})
 		return
 	}
-	g, err := s.Groups.Update(id, r.FormValue("name"), r.FormValue("pattern"))
+	g, err := s.Settings(r).Update(id, r.FormValue("name"), r.FormValue("pattern"))
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, groups.ErrNotFound) {
@@ -213,7 +337,7 @@ func (s *Server) handleGroupUpdate(w http.ResponseWriter, r *http.Request) {
 // handleGroupCreate adds a group and sends the browser to its new tab,
 // keeping the current sort.
 func (s *Server) handleGroupCreate(w http.ResponseWriter, r *http.Request) {
-	g, err := s.Groups.Add(r.FormValue("name"), r.FormValue("pattern"))
+	g, err := s.Settings(r).Add(r.FormValue("name"), r.FormValue("pattern"))
 	if err != nil {
 		s.Log.Warn("create group", "err", err)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Couldn't create the group: " + err.Error()})
@@ -248,7 +372,7 @@ func (s *Server) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid group ID", http.StatusBadRequest)
 		return
 	}
-	if err := s.Groups.Remove(id); err != nil {
+	if err := s.Settings(r).Remove(id); err != nil {
 		s.Log.Error("delete group", "id", id, "err", err)
 		http.Error(w, "could not save groups: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -453,7 +577,10 @@ func (s *Server) handleIncident(w http.ResponseWriter, r *http.Request) {
 		s.render(w, status, "incident.html", incidentView{ErrorTitle: title, Error: err.Error()})
 		return
 	}
-	s.render(w, http.StatusOK, "incident.html", buildIncidentView(d, s.Location, s.now()))
+	loc, _ := s.location(r, s.Settings(r))
+	v := buildIncidentView(d, loc, s.now())
+	v.ActionsEnabled = s.Actions != nil
+	s.render(w, http.StatusOK, "incident.html", v)
 }
 
 func (s *Server) render(w http.ResponseWriter, status int, name string, data any) {

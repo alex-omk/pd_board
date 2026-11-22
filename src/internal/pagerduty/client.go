@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"pdboard/internal/metrics"
 )
 
 const (
@@ -247,7 +249,13 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in a
 			}
 		}
 
+		start := time.Now()
 		resp, err := c.hc.Do(req)
+		status := 0
+		if err == nil {
+			status = resp.StatusCode
+		}
+		metrics.PagerDutyRequest(method, path, status, time.Since(start))
 		if err != nil {
 			if ctx.Err() != nil || attempt >= c.maxRetries {
 				return fmt.Errorf("pagerduty: %s %s: %w", method, path, err)

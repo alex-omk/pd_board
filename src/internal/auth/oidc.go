@@ -13,6 +13,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"pdboard/internal/config"
+	"pdboard/internal/metrics"
 )
 
 const oidcTimeout = 15 * time.Second
@@ -106,6 +107,7 @@ func (a *Auth) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 func (a *Auth) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, msg string, logArgs ...any) {
 		a.opt.Log.Warn("OIDC sign-in failed", logArgs...)
+		metrics.Logins.WithLabelValues(methodOIDC, "failed").Inc()
 		a.renderLogin(w, r, status, loginPage{Error: msg})
 	}
 	if a.oidc == nil {
@@ -174,6 +176,7 @@ func (a *Auth) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	u := User{
 		Name:    firstNonEmpty(claims.Name, claims.PreferredUsername, claims.Email, idt.Subject),
 		Subject: firstNonEmpty(claims.PreferredUsername, claims.Email, idt.Subject),
+		ID:      idt.Subject, // stable per user at the provider
 		Method:  methodOIDC,
 	}
 	if err := a.startSession(w, r, u); err != nil {
@@ -181,6 +184,7 @@ func (a *Auth) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.opt.Log.Info("signed in", "user", u.Subject, "method", methodOIDC, "ip", clientIP(r))
+	metrics.Logins.WithLabelValues(methodOIDC, "ok").Inc()
 	http.Redirect(w, r, safeNext(flow.Next), http.StatusSeeOther)
 }
 

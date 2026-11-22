@@ -19,6 +19,7 @@ type fakeFetcher struct {
 	calls    atomic.Int32
 	incErr   error
 	notesErr error
+	status   string // incident status; default "acknowledged"
 }
 
 func (f *fakeFetcher) GetIncident(_ context.Context, id string) (pagerduty.Incident, error) {
@@ -28,7 +29,7 @@ func (f *fakeFetcher) GetIncident(_ context.Context, id string) (pagerduty.Incid
 	}
 	resolved := now.Add(-time.Minute)
 	return pagerduty.Incident{
-		ID: id, IncidentNumber: 42, Title: "DB <down>", Status: "acknowledged", Urgency: "high",
+		ID: id, IncidentNumber: 42, Title: "DB <down>", Status: f.statusOr("acknowledged"), Urgency: "high",
 		HTMLURL: "https://x.pagerduty.com/incidents/" + id, CreatedAt: now.Add(-2 * time.Hour),
 		Service:          pagerduty.Reference{Summary: "billing-api", HTMLURL: "https://x.pagerduty.com/services/S1"},
 		EscalationPolicy: &pagerduty.Reference{Summary: "Primary EP"},
@@ -159,5 +160,40 @@ func TestRenderDetails(t *testing.T) {
 	rows, _ = renderDetails(json.RawMessage(`{"b":"x","a":[1,2]}`))
 	if len(rows) != 2 || rows[0].Key != "a" || !rows[0].Pre || rows[1].Value != "x" || rows[1].Pre {
 		t.Errorf("object details: %+v", rows)
+	}
+}
+
+func (f *fakeFetcher) statusOr(def string) string {
+	if f.status != "" {
+		return f.status
+	}
+	return def
+}
+
+// The modal shows Acknowledge/Resolve next to "Open in PagerDuty" for open
+// incidents, "Acked" once acknowledged, nothing for resolved ones or without
+// actions.
+func TestIncidentModalActions(t *testing.T) {
+	for _, tc := range []struct {
+		status, want, notWant string
+		actions               bool
+	}{
+		{"triggered", `data-action="acknowledge" data-id="Q1"`, `class="acked"`, true},
+		{"acknowledged", `class="acked"`, `data-action="acknowledge"`, true},
+		{"resolved", "Open in PagerDuty", "modal-act", true},
+		{"triggered", "Open in PagerDuty", "modal-act", false},
+	} {
+		srv := newTestServer(t, &fakeFetcher{status: tc.status})
+		if tc.actions {
+			srv.Actions = &fakeActions{}
+		}
+		_, html := get(srv, "/incidents/Q1")
+		if !strings.Contains(html, tc.want) || strings.Contains(html, tc.notWant) {
+			t.Errorf("%s (actions %v): want %q, not %q", tc.status, tc.actions, tc.want, tc.notWant)
+		}
+		resolveShown := strings.Contains(html, `data-action="resolve" data-id="Q1"`)
+		if resolveShown != (tc.actions && tc.status != "resolved") {
+			t.Errorf("%s (actions %v): Resolve shown = %v", tc.status, tc.actions, resolveShown)
+		}
 	}
 }

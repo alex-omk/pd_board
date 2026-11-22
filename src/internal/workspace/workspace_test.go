@@ -11,7 +11,8 @@ import (
 	"time"
 
 	"pdboard/internal/auth"
-	"pdboard/internal/groups"
+	"pdboard/internal/board"
+	"pdboard/internal/profiles"
 )
 
 // fakePD answers the incident list with one incident whose title names the
@@ -35,14 +36,21 @@ func newManager(t *testing.T, alive func(string) bool) (*Manager, *fakePD) {
 	f := &fakePD{}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	gs, _ := groups.Open("")
+	db, err := profiles.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
 	m := New(Options{
 		APIURL:       srv.URL,
 		PollInterval: time.Hour,
 		Location:     time.UTC,
-		Groups:       gs,
-		Log:          slog.New(slog.DiscardHandler),
-		Alive:        alive,
+		Settings: func(r *http.Request) board.Settings {
+			u, _ := auth.UserFrom(r.Context())
+			return db.For(u.Key(), u.Name)
+		},
+		Log:   slog.New(slog.DiscardHandler),
+		Alive: alive,
 	})
 	t.Cleanup(func() {
 		m.opt.Alive = func(string) bool { return false }

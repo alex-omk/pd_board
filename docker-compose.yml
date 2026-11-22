@@ -6,10 +6,15 @@ services:
     image: pdboard:local
     env_file: .env
     ports:
-      - "${BOARD_PORT:-8080}:8080"
+      - "${BOARD_PORT:-8080}:${BOARD_PORT:-8080}"
     volumes:
-      - pdboard-data:/data # groups.json, session.key
+      - pdboard-data:/data # pdboard.db (user settings), session.key
     restart: unless-stopped
+    healthcheck: # the image has no curl: the binary checks /livez itself
+      test: ["CMD", "/pdboard", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     read_only: true
     security_opt:
       - no-new-privileges:true

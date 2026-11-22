@@ -37,7 +37,7 @@ type Options struct {
 	PollInterval time.Duration
 	FromEmail    string // From for API keys that need it (account-level keys)
 	Location     *time.Location
-	Groups       board.GroupStore
+	Settings     func(*http.Request) board.Settings // the requesting user's own settings
 	Log          *slog.Logger
 	IdleTimeout  time.Duration
 	// Alive reports whether some session still holds the token; boards whose
@@ -125,7 +125,7 @@ func (m *Manager) get(cred auth.PDCredential) (*entry, error) {
 	deps := board.Deps{
 		Snapshots: poller,
 		Details:   details,
-		Groups:    m.opt.Groups,
+		Settings:  m.opt.Settings,
 		Location:  m.opt.Location,
 		Log:       log,
 		UserName: func(r *http.Request) string {

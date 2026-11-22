@@ -19,10 +19,9 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # and runs as an unprivileged user; tzdata is embedded in the binary.
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/pdboard /pdboard
-# /data holds groups.json and session.key; mount a volume there to keep groups across restarts.
+# /data holds pdboard.db (per-user settings, SQLite) and session.key; mount a
+# volume there to keep them across restarts.
 COPY --from=build --chown=nonroot:nonroot /out/data /data
-ENV GROUPS_FILE=/data/groups.json
-EXPOSE 8080
+ENV DB_FILE=/data/pdboard.db
 USER nonroot:nonroot
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 CMD ["/pdboard", "healthcheck"]
 ENTRYPOINT ["/pdboard"]

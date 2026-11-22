@@ -24,7 +24,7 @@ func TestLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !c.IgnoredAPIKey || c.APIURL != "https://api.eu.pagerduty.com" || c.PollInterval != time.Minute ||
-		c.Location.String() != "Europe/Kyiv" || c.ListenAddr != DefaultListenAddr {
+		!c.IgnoredTimezone || c.BoardPort != DefaultBoardPort || c.MetricsPort != DefaultMetricsPort {
 		t.Errorf("unexpected config %+v", c)
 	}
 	if !slices.Equal(c.TeamIDs, []string{"PABC123", "PDEF456"}) {
@@ -45,9 +45,6 @@ func TestLoadErrors(t *testing.T) {
 	}
 	if _, err := load(base(map[string]string{"PD_POLL_INTERVAL": "1s"})); err == nil {
 		t.Error("too short interval must fail")
-	}
-	if _, err := load(base(map[string]string{"BOARD_TIMEZONE": "Mars/Base"})); err == nil {
-		t.Error("bad timezone must fail")
 	}
 	if _, err := load(base(map[string]string{"PD_FROM_EMAIL": "not-an-email"})); err == nil {
 		t.Error("bad PD_FROM_EMAIL must fail")
@@ -118,5 +115,30 @@ func TestLoadPDOAuth(t *testing.T) {
 	if p == nil || p.ClientID != "cid" || p.BaseURL != DefaultPDOAuthURL || p.RedirectURL != "http://127.0.0.1:8080/auth/pagerduty/callback" ||
 		!slices.Equal(p.Scopes, PDOAuthScopes) || c.LocalEnabled() || c.OIDC != nil {
 		t.Errorf("pd oauth only: %+v %+v", c, p)
+	}
+}
+
+func TestLoadProbesAndMetrics(t *testing.T) {
+	c, err := load(env(map[string]string{"BOARD_USERNAME": "u", "BOARD_PASSWORD": "p"}))
+	if err != nil || c.BoardPort != 8080 || c.MetricsPort != 9090 || c.ShutdownDelay != 0 {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	c, err = load(env(map[string]string{"BOARD_USERNAME": "u", "BOARD_PASSWORD": "p", "BOARD_PORT": " 3000 ", "METRICS_PORT": "3001", "SHUTDOWN_DELAY": "5s"}))
+	if err != nil || c.BoardPort != 3000 || c.MetricsPort != 3001 || c.ShutdownDelay != 5*time.Second {
+		t.Fatalf("3000/3001/5s: %+v %v", c, err)
+	}
+	for _, bad := range []map[string]string{
+		{"BOARD_PORT": ":8080"}, {"BOARD_PORT": "0"}, {"BOARD_PORT": "70000"}, {"METRICS_PORT": "metrics"},
+		{"BOARD_PORT": "9000", "METRICS_PORT": "9000"},
+	} {
+		bad["BOARD_USERNAME"], bad["BOARD_PASSWORD"] = "u", "p"
+		if _, err := load(env(bad)); err == nil {
+			t.Errorf("%v must fail", bad)
+		}
+	}
+	for _, bad := range []string{"soon", "-1s", "2m"} {
+		if _, err := load(env(map[string]string{"BOARD_USERNAME": "u", "BOARD_PASSWORD": "p", "SHUTDOWN_DELAY": bad})); err == nil {
+			t.Errorf("SHUTDOWN_DELAY=%s must fail", bad)
+		}
 	}
 }

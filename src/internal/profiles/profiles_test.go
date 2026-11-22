@@ -1,0 +1,170 @@
+package profiles
+
+import (
+	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"pdboard/internal/groups"
+)
+
+func TestGroupsArePerUser(t *testing.T) {
+	db, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	olena := db.For("oidc:u-1", "Olena")
+	taras := db.For("pagerduty:PU1", "Taras")
+
+	a, err := olena.Add(" Cloud ", " *aws*|*gcp* ")
+	if err != nil || !groups.ValidID(a.ID) || a.Name != "Cloud" || a.Pattern != "*aws*|*gcp*" || !a.Matches("AWS RDS down") {
+		t.Fatalf("Add = %+v, %v", a, err)
+	}
+	b, _ := olena.Add("Disk", "Disk usage *")
+	if _, err := olena.Add("", "x*"); err == nil {
+		t.Error("empty name must fail")
+	}
+	if _, err := olena.Add("All", "*"); err == nil {
+		t.Error("too broad pattern must fail")
+	}
+
+	got, err := olena.All()
+	if err != nil || len(got) != 2 || got[0].ID != a.ID || got[1].ID != b.ID || !got[1].Matches("disk usage 91% on x") {
+		t.Fatalf("olena = %+v, %v", got, err)
+	}
+	if got, _ := taras.All(); len(got) != 0 {
+		t.Fatalf("taras must not see Olena's groups: %+v", got)
+	}
+	// Taras can't edit or delete Olena's group even knowing its ID.
+	if _, err := taras.Update(a.ID, "Mine", "x*"); !errors.Is(err, groups.ErrNotFound) {
+		t.Errorf("foreign update: %v", err)
+	}
+	taras.Remove(a.ID)
+	if got, _ := olena.All(); len(got) != 2 {
+		t.Error("foreign remove must not delete")
+	}
+
+	u, err := olena.Update(a.ID, "Clouds", "*azure*")
+	if err != nil || u.Name != "Clouds" || !u.Matches("Azure VM") || u.CreatedAt.IsZero() {
+		t.Fatalf("Update = %+v, %v", u, err)
+	}
+	if err := olena.Remove(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := olena.All(); len(got) != 1 || got[0].Name != "Clouds" {
+		t.Fatalf("after update/remove: %+v", got)
+	}
+}
+
+func TestGroupMode(t *testing.T) {
+	db, _ := Open("")
+	defer db.Close()
+	p := db.For("local:oncall", "oncall")
+	if m, err := p.GroupMode(); err != nil || m != ModeTabs {
+		t.Fatalf("default = %q, %v", m, err)
+	}
+	if err := p.SetGroupMode(ModeRows); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := p.GroupMode(); m != ModeRows {
+		t.Errorf("mode = %q", m)
+	}
+	if m, _ := db.For("local:other", "").GroupMode(); m != ModeTabs {
+		t.Error("another user keeps the default")
+	}
+	if err := p.SetGroupMode("columns"); err == nil {
+		t.Error("unknown mode must fail")
+	}
+}
+
+func TestPersistsAcrossReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pdboard.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := db.For("oidc:u-1", "Olena")
+	g, _ := p.Add("Cloud", "*aws*|*gcp*")
+	p.SetGroupMode(ModeRows)
+	db.Close()
+
+	db, err = Open(path) // migrations are not re-applied
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p = db.For("oidc:u-1", "Olena")
+	got, _ := p.All()
+	m, _ := p.GroupMode()
+	if len(got) != 1 || got[0].ID != g.ID || m != ModeRows || !db.Persistent() {
+		t.Fatalf("after reopen: %+v %q", got, m)
+	}
+}
+
+func TestMaxGroups(t *testing.T) {
+	db, _ := Open("")
+	defer db.Close()
+	p := db.For("local:oncall", "oncall")
+	for i := 0; i < MaxGroups; i++ {
+		if _, err := p.Add("G", "x*"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.Add("G", "x*"); !errors.Is(err, ErrTooManyGroups) {
+		t.Errorf("want ErrTooManyGroups, got %v", err)
+	}
+}
+
+func TestConcurrentUse(t *testing.T) {
+	db, _ := Open(filepath.Join(t.TempDir(), "pdboard.db"))
+	defer db.Close()
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			p := db.For("local:u"+string(rune('a'+i)), "u")
+			for range 10 {
+				if _, err := p.Add("G", "x*"); err != nil {
+					t.Error(err)
+				}
+				p.All()
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestTimeZone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pdboard.db")
+	db, _ := Open(path)
+	p := db.For("local:oncall", "oncall")
+	if tz, err := p.TimeZone(); err != nil || tz != "" {
+		t.Fatalf("default = %q, %v (want Auto)", tz, err)
+	}
+	if err := p.SetTimeZone("America/New_York"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"Mars/Base", "Local", "../etc/passwd"} {
+		if err := p.SetTimeZone(bad); err == nil {
+			t.Errorf("%q must be rejected", bad)
+		}
+	}
+	if tz, _ := db.For("local:other", "").TimeZone(); tz != "" {
+		t.Error("another user keeps Auto")
+	}
+	db.Close()
+
+	db, _ = Open(path)
+	defer db.Close()
+	p = db.For("local:oncall", "oncall")
+	if tz, _ := p.TimeZone(); tz != "America/New_York" {
+		t.Errorf("after reopen = %q", tz)
+	}
+	if err := p.SetTimeZone(""); err != nil {
+		t.Fatal(err)
+	}
+	if tz, _ := p.TimeZone(); tz != "" {
+		t.Errorf("back to Auto = %q", tz)
+	}
+}

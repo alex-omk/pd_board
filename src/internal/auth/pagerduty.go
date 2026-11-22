@@ -13,6 +13,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"pdboard/internal/config"
+	"pdboard/internal/metrics"
 )
 
 // "Sign in with PagerDuty": the user signs in to a PagerDuty Scoped OAuth app
@@ -134,6 +135,18 @@ func (s *tokenStore) has(token string, now time.Time) bool {
 	return false
 }
 
+func (s *tokenStore) count(now time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, t := range s.m {
+		if now.Before(t.expires) {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *tokenStore) remove(sid string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -168,6 +181,7 @@ func (a *Auth) handlePDStart(w http.ResponseWriter, r *http.Request) {
 func (a *Auth) handlePDCallback(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, msg string, logArgs ...any) {
 		a.opt.Log.Warn("PagerDuty sign-in failed", logArgs...)
+		metrics.Logins.WithLabelValues(methodPD, "failed").Inc()
 		a.renderLogin(w, r, status, loginPage{Error: msg})
 	}
 	if a.pd == nil {
@@ -217,12 +231,13 @@ func (a *Auth) handlePDCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	sid := randomString(32)
 	a.tokens.put(sid, pdToken{token: tok.AccessToken, oauth: true, email: user.Email, expires: expires}, a.now())
-	u := User{Name: firstNonEmpty(user.Name, user.Email, user.ID), Subject: firstNonEmpty(user.Email, user.ID), Method: methodPD}
+	u := User{Name: firstNonEmpty(user.Name, user.Email, user.ID), Subject: firstNonEmpty(user.Email, user.ID), ID: user.ID, Method: methodPD}
 	if err := a.startSessionUntil(w, r, u, sid, expires); err != nil {
 		a.tokens.remove(sid)
 		fail(http.StatusInternalServerError, "Couldn't sign you in. Try again.", "err", err)
 		return
 	}
 	a.opt.Log.Info("signed in", "user", u.Subject, "method", methodPD, "ip", clientIP(r))
+	metrics.Logins.WithLabelValues(methodPD, "ok").Inc()
 	http.Redirect(w, r, safeNext(flow.Next), http.StatusSeeOther)
 }

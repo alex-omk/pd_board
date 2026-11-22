@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"pdboard/internal/metrics"
 	"pdboard/internal/theme"
 )
 
@@ -66,6 +67,7 @@ func (a *Auth) handleKeySubmit(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !a.limiter.allow("key:"+ip, a.now()) {
 		page.Error = "Too many failed attempts. Try again in a few minutes."
+		metrics.Logins.WithLabelValues("api_key", "blocked").Inc()
 		a.renderKey(w, r, http.StatusTooManyRequests, page)
 		return
 	}
@@ -75,6 +77,7 @@ func (a *Auth) handleKeySubmit(w http.ResponseWriter, r *http.Request) {
 		if err := a.opt.CheckPDKey(ctx, key); err != nil {
 			a.limiter.fail("key:"+ip, a.now())
 			a.opt.Log.Warn("PagerDuty API key rejected", "user", u.Subject, "ip", ip, "err", err)
+			metrics.Logins.WithLabelValues("api_key", "failed").Inc()
 			page.Error = err.Error()
 			a.renderKey(w, r, http.StatusBadRequest, page)
 			return
@@ -83,6 +86,7 @@ func (a *Auth) handleKeySubmit(w http.ResponseWriter, r *http.Request) {
 	a.limiter.reset("key:" + ip)
 	a.tokens.put(s.SID, pdToken{token: key, expires: time.Unix(s.Expires, 0)}, a.now())
 	a.opt.Log.Info("PagerDuty API key set for session", "user", u.Subject, "method", u.Method)
+	metrics.Logins.WithLabelValues("api_key", "ok").Inc()
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 

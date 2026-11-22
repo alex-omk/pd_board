@@ -117,7 +117,7 @@ jobs:
       # /data, local sign-in) and check /healthz and the login page.
       - name: Smoke test
         run: |
-          docker run -d --name pdboard --read-only -v pdboard-ci-data:/data -p 8080:8080 \
+          docker run -d --name pdboard --read-only -v pdboard-ci-data:/data -p 8080:8080 -p 9090:9090 \
             -e BOARD_USERNAME=ci -e BOARD_PASSWORD=ci-password pdboard:ci
           for i in $(seq 1 30); do
             curl -fsS http://127.0.0.1:8080/healthz && break
@@ -128,6 +128,10 @@ jobs:
           [ "$code" = 200 ] || { echo "::error::/login returned $code"; exit 1; }
           code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)"
           [ "$code" = 303 ] || { echo "::error::/ without a session returned $code, want 303 to /login"; exit 1; }
+          curl -fsS http://127.0.0.1:8080/livez
+          curl -fsS http://127.0.0.1:8080/readyz
+          curl -fsS http://127.0.0.1:9090/metrics | grep -q '^pdboard_http_requests_total' \
+            || { echo "::error::/metrics has no pdboard metrics"; exit 1; }
 
       - name: Container logs
         if: always()

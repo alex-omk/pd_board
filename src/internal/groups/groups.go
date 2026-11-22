@@ -1,5 +1,7 @@
-// Package groups keeps user-defined incident groups: each one is a title
-// pattern whose matching incidents are shown in their own board tab.
+// Package groups defines incident groups: each one is a title pattern whose
+// matching incidents are shown together (own tab or collapsible row). Groups
+// are personal; they are stored per user by package profiles. Store here is
+// an in-memory implementation used in tests.
 package groups
 
 import (
@@ -13,8 +15,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-
-	"pdboard/internal/jsonfile"
 )
 
 const MaxNameLen = 40
@@ -94,42 +94,10 @@ func Suggest(title string) (pattern, name string) {
 	return pattern, name
 }
 
-// Store holds groups in creation order and persists them to a JSON file.
-type Store struct {
-	path string // empty = in-memory only
-	now  func() time.Time
-
-	mu    sync.RWMutex
-	items []Group
-}
-
-func Open(path string) (*Store, error) {
-	s := &Store{path: path, now: time.Now}
-	if path == "" {
-		return s, nil
-	}
-	exists, err := jsonfile.Load(path, &s.items)
-	if err != nil {
-		return nil, fmt.Errorf("groups: %w", err)
-	}
-	for i := range s.items {
-		if s.items[i].re, err = Compile(s.items[i].Pattern); err != nil {
-			return nil, fmt.Errorf("groups: %q: %w", s.items[i].Pattern, err)
-		}
-	}
-	if !exists {
-		return s, s.save()
-	}
-	return s, nil
-}
-
-func (s *Store) Persistent() bool { return s.path != "" }
-
-// All returns the groups in creation order.
-func (s *Store) All() []Group {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return slices.Clone(s.items)
+// Validate trims and checks a group's name and pattern.
+func Validate(name, pattern string) (string, string, error) {
+	name, pattern, _, err := validate(name, pattern)
+	return name, pattern, err
 }
 
 func validate(name, pattern string) (string, string, *regexp.Regexp, error) {
@@ -147,6 +115,22 @@ func validate(name, pattern string) (string, string, *regexp.Regexp, error) {
 	return name, pattern, re, nil
 }
 
+// NewID returns a random group ID.
+func NewID() string {
+	var b [4]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// Restore rebuilds a stored group (compiling its pattern).
+func Restore(id, name, pattern string, createdAt time.Time) (Group, error) {
+	re, err := Compile(pattern)
+	if err != nil {
+		return Group{}, fmt.Errorf("group %s: %w", id, err)
+	}
+	return Group{ID: id, Name: name, Pattern: pattern, CreatedAt: createdAt, re: re}, nil
+}
+
 // Draft builds an unsaved group with the given ID and pattern, e.g. to preview
 // which incidents a new or edited pattern would collect.
 func Draft(id, pattern string) (Group, error) {
@@ -157,27 +141,37 @@ func Draft(id, pattern string) (Group, error) {
 	return Group{ID: id, Pattern: strings.TrimSpace(pattern), re: re}, nil
 }
 
+// ErrNotFound is returned when editing a group that doesn't exist (anymore).
+var ErrNotFound = errors.New("group not found")
+
+// Store keeps one user's groups in memory, in creation order.
+type Store struct {
+	now func() time.Time
+
+	mu    sync.RWMutex
+	items []Group
+}
+
+func NewStore() *Store { return &Store{now: time.Now} }
+
+// All returns the groups in creation order.
+func (s *Store) All() ([]Group, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.items), nil
+}
+
 func (s *Store) Add(name, pattern string) (Group, error) {
 	name, pattern, re, err := validate(name, pattern)
 	if err != nil {
 		return Group{}, err
 	}
-	var b [4]byte
-	rand.Read(b[:])
-	g := Group{ID: hex.EncodeToString(b[:]), Name: name, Pattern: pattern, CreatedAt: s.now().UTC(), re: re}
-
+	g := Group{ID: NewID(), Name: name, Pattern: pattern, CreatedAt: s.now().UTC(), re: re}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.items = append(s.items, g)
-	if err := s.save(); err != nil {
-		s.items = s.items[:len(s.items)-1]
-		return Group{}, err
-	}
 	return g, nil
 }
-
-// ErrNotFound is returned when editing a group that doesn't exist (anymore).
-var ErrNotFound = errors.New("group not found")
 
 // Update changes a group's name and pattern; it keeps its place in the order.
 func (s *Store) Update(id, name, pattern string) (Group, error) {
@@ -191,12 +185,7 @@ func (s *Store) Update(id, name, pattern string) (Group, error) {
 	if i < 0 {
 		return Group{}, ErrNotFound
 	}
-	prev := s.items[i]
 	s.items[i].Name, s.items[i].Pattern, s.items[i].re = name, pattern, re
-	if err := s.save(); err != nil {
-		s.items[i] = prev
-		return Group{}, err
-	}
 	return s.items[i], nil
 }
 
@@ -204,29 +193,8 @@ func (s *Store) Update(id, name, pattern string) (Group, error) {
 func (s *Store) Remove(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.items, func(g Group) bool { return g.ID == id })
-	if i < 0 {
-		return nil
-	}
-	prev := slices.Clone(s.items)
-	s.items = slices.Delete(s.items, i, i+1)
-	if err := s.save(); err != nil {
-		s.items = prev
-		return err
-	}
-	return nil
-}
-
-func (s *Store) save() error {
-	if s.path == "" {
-		return nil
-	}
-	items := s.items
-	if items == nil {
-		items = []Group{}
-	}
-	if err := jsonfile.Save(s.path, items); err != nil {
-		return fmt.Errorf("groups: %w", err)
+	if i := slices.IndexFunc(s.items, func(g Group) bool { return g.ID == id }); i >= 0 {
+		s.items = slices.Delete(s.items, i, i+1)
 	}
 	return nil
 }

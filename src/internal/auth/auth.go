@@ -66,12 +66,17 @@ type Options struct {
 // User is the signed-in person.
 type User struct {
 	Name    string // shown in the header
-	Subject string // username (local), OIDC subject or PagerDuty email
+	Subject string // for logs: username (local), preferred username/email (OIDC, PagerDuty)
+	ID      string // stable ID within the method: username, OIDC "sub", PagerDuty user ID
 	Method  string // "local", "oidc" or "pagerduty"
 	// PD is the session's PagerDuty credential; PD.Token is empty until a
 	// password/OIDC user has entered an API key.
 	PD PDCredential
 }
+
+// Key identifies the user's profile. Each sign-in method is separate: the same
+// person signing in with a password and with PagerDuty has two profiles.
+func (u User) Key() string { return u.Method + ":" + u.ID }
 
 // PDCredential is what the board talks to PagerDuty with for one session.
 type PDCredential struct {
@@ -191,6 +196,9 @@ func WithUser(ctx context.Context, u User) context.Context {
 	return context.WithValue(ctx, userKey{}, u)
 }
 
+// Credentials is how many live sessions hold a PagerDuty token or key.
+func (a *Auth) Credentials() int { return a.tokens.count(a.now()) }
+
 // HasPDToken reports whether any live session still holds this PagerDuty
 // token or key, so whatever was built around it can be thrown away when not.
 func (a *Auth) HasPDToken(token string) bool { return a.tokens.has(token, a.now()) }
@@ -228,9 +236,9 @@ func (a *Auth) user(r *http.Request) (User, bool) {
 	if !ok {
 		return User{}, false
 	}
-	u := User{Name: s.Name, Subject: s.Subject, Method: s.Method}
-	if s.SID == "" {
-		return User{}, false // cookie from before sessions had IDs: sign in again
+	u := User{Name: s.Name, Subject: s.Subject, ID: s.ID, Method: s.Method}
+	if s.SID == "" || s.ID == "" {
+		return User{}, false // cookie from an older version: sign in again
 	}
 	t, hasToken := a.tokens.get(s.SID, a.now())
 	switch s.Method {
@@ -263,7 +271,7 @@ func (a *Auth) startSession(w http.ResponseWriter, r *http.Request, u User) erro
 }
 
 func (a *Auth) startSessionUntil(w http.ResponseWriter, r *http.Request, u User, sid string, expires time.Time) error {
-	s := session{Name: u.Name, Subject: u.Subject, Method: u.Method, Expires: expires.Unix(), SID: sid}
+	s := session{Name: u.Name, Subject: u.Subject, ID: u.ID, Method: u.Method, Expires: expires.Unix(), SID: sid}
 	if u.Method == methodLocal {
 		s.Key = a.localKey
 	}

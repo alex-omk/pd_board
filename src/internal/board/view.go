@@ -26,12 +26,16 @@ type tabDef struct {
 
 func anyIncident(pagerduty.Incident) bool { return true }
 
-// regularTabs come first; the first one is the default tab.
+func acked(i pagerduty.Incident) bool { return i.Status == pagerduty.StatusAcknowledged }
+
+// regularTabs come first; the first one is the default tab. High and Low list
+// only incidents nobody has acknowledged yet; acknowledged ones are in
+// Acknowledged (and All) only.
 var regularTabs = []tabDef{
 	{key: "all", label: "All", pred: anyIncident},
-	{key: "acknowledged", label: "Acknowledged", pred: func(i pagerduty.Incident) bool { return i.Status == pagerduty.StatusAcknowledged }},
-	{key: "high", label: "High", pred: func(i pagerduty.Incident) bool { return i.Urgency == pagerduty.UrgencyHigh }},
-	{key: "low", label: "Low", pred: func(i pagerduty.Incident) bool { return i.Urgency == pagerduty.UrgencyLow }},
+	{key: "acknowledged", label: "Acknowledged", pred: acked},
+	{key: "high", label: "High", pred: func(i pagerduty.Incident) bool { return i.Urgency == pagerduty.UrgencyHigh && !acked(i) }},
+	{key: "low", label: "Low", pred: func(i pagerduty.Incident) bool { return i.Urgency == pagerduty.UrgencyLow && !acked(i) }},
 }
 
 func groupTabKey(id string) string { return "g-" + id }
@@ -168,7 +172,8 @@ type pageData struct {
 	Err            string
 	ErrAt          string
 	RefreshSeconds int
-	TimeZone       string
+	TimeZone       string // zone the times are shown in
+	TZAuto         bool   // the zone is the browser's (Auto), not one the user picked
 	User           string // signed-in user's name; empty hides the header block
 	Theme          string // "light" or "dark" from the theme switch, "" = Auto
 }

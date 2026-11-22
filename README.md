@@ -9,6 +9,9 @@ filtered by `PD_TEAM_IDS`) every `PD_POLL_INTERVAL` and keeps the result in memo
 the page renders from that cache, so viewers don't spend the PagerDuty rate limit.
 
 Tabs: **All** (open incidents) · **Acknowledged** · **High** · **Low**, then one tab per group.
+High and Low list only incidents nobody has acknowledged yet; once acknowledged, an
+incident is under Acknowledged (and All) only. Acknowledging from High/Low fades the row
+out of that tab and moves it to the Acknowledged counter.
 Columns: Urgency, Title, Created, Assigned to. Urgency, Created and Assigned to are
 sortable (click the header; `?sort=urgency|created|assignee&dir=asc|desc`, kept across
 tabs and auto-refresh). Default: newest first.
@@ -43,8 +46,17 @@ Under each title there are row actions:
   incident, now and in the future; they leave All/Acknowledged/High/Low. **✎** on the
   tab edits the group's pattern and name (same form, **Save**); **×** deletes the group.
 
-**Groups: Tabs | Rows** (switch above the table, remembered per browser in a cookie
-and kept in the URL as `?groups=rows`):
+**Groups are personal.** Every user has their own groups, their own Tabs | Rows
+choice and time zone; nobody sees or changes anyone else's, and a new user starts with none. They are
+stored per user in SQLite (`DB_FILE`, `/data/pdboard.db` in the image, on the
+`pdboard-data` volume). A user is identified per sign-in method: `local:<username>`,
+`oidc:<sub>` or `pagerduty:<PagerDuty user ID>`, so the same person signing in with
+Authentik and with PagerDuty has two separate profiles. The database holds no
+PagerDuty keys or tokens. Old `groups.json` / `filters.json` files next to it are deleted
+on start.
+
+**Groups: Tabs | Rows** (switch above the table, saved in the user's profile and kept
+in the URL as `?groups=rows`):
 - **Tabs** — each group is its own tab (✎ edit, × delete); its incidents leave the
   regular tabs.
 - **Rows** — no group tabs. Incidents stay in All/Acknowledged/High/Low (and their
@@ -52,6 +64,14 @@ and kept in the URL as `?groups=rows`):
   pattern, highest urgency, newest age, assignee(s), and **Acknowledge N**,
   **Resolve N**, **Edit**, **Ungroup**. Click the row to expand/collapse (remembered
   in the browser); its checkbox selects all members for the bottom bar.
+
+**Time zone** (the button after "Updated" in the header, e.g. `Europe/Kyiv ▾`). Every
+time on the board — Created, Updated, the incident modal — is shown in it; "4m ago" doesn't
+depend on it. **Auto (browser)** is the default: the browser reports its zone in the
+`pdboard_tz` cookie (the very first page load reloads once to pick it up). Picking a
+zone from the list (search over all IANA zones, with the current UTC offset) saves it in
+the user's profile, so it is the same on every device; **Auto** goes back. Unknown zones
+are refused; with nothing known the board shows UTC.
 
 **Theme: Auto | Light | Dark** (switch in the header; icon-only in the corner of the
 sign-in and API key pages). Auto follows the system setting. The choice is remembered
@@ -61,16 +81,16 @@ the other buttons gray; the dark theme keeps outlined buttons with coloured icon
 
 Pattern syntax: `*` = any text, `|` = or, everything else is literal; case-insensitive,
 matched against the whole title. Example: `*aws*|*gcp*` = title contains "aws" or
-"gcp". If several groups match, the oldest wins. Groups are shared by all viewers and
-stored in `GROUPS_FILE` (`/data/groups.json` in the image, on the `pdboard-data`
-volume); an old `filters.json` there is renamed to `groups.json` on start.
+"gcp". If several of your groups match, the oldest wins.
 
 Clicking a row opens a modal with the full incident: overview (service, escalation
 policy, teams, assignees, acknowledgements, priority, key, alert counts), alerts with
 their details/links, notes and the timeline. It is loaded on demand from
 `GET /incidents/{id}`, `/alerts`, `/notes`, `/log_entries?is_overview=true` and cached
 for 15s. Cmd/Ctrl/middle-click on a row opens the incident in PagerDuty; `#incident=<ID>` in the
-URL opens the modal directly. Auto-refresh pauses while the modal is open.
+URL opens the modal directly. Auto-refresh pauses while the modal is open. Next to
+**Open in PagerDuty** the modal has **Acknowledge** (becomes "Acked", the modal stays open
+and the table row updates) and **Resolve** (closes the modal, the row leaves the board).
 
 ## Sign-in
 
@@ -166,10 +186,10 @@ cd src && set -a && source ../.env && set +a && go run ./cmd/pdboard
 | `PD_TEAM_IDS` | all teams | comma-separated team IDs |
 | `PD_API_URL` | `https://api.pagerduty.com` | `https://api.eu.pagerduty.com` for EU |
 | `PD_POLL_INTERVAL` | `30s` | min `5s` |
-| `BOARD_TIMEZONE` | `UTC` | IANA zone for timestamps |
-| `LISTEN_ADDR` | `:8080` | |
-| `GROUPS_FILE` | `/data/groups.json` in Docker, empty locally | empty = in memory only |
-| `BOARD_PORT` | `8080` | host port (compose only) |
+| `BOARD_TIMEZONE` | — | **not used**: each user picks a time zone in the header (a set value is ignored with a warning) |
+| `DB_FILE` | `/data/pdboard.db` in Docker, empty locally | SQLite with per-user settings; empty = in memory only |
+| `BOARD_PORT` | `8080` | board port: the board, `/livez`, `/readyz` (compose publishes the same port on the host) |
+| `METRICS_PORT` | `9090` | Prometheus `/metrics` port, separate from the board |
 | `BOARD_USERNAME`, `BOARD_PASSWORD` | — | local sign-in (one user) |
 | `OIDC_ISSUER` | — | OIDC sign-in: issuer URL exactly as in the discovery document |
 | `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | — | OIDC client credentials |
@@ -179,7 +199,8 @@ cd src && set -a && source ../.env && set +a && go run ./cmd/pdboard
 | `PD_OAUTH_CLIENT_ID`, `PD_OAUTH_CLIENT_SECRET` | — | "Sign in with PagerDuty" (Scoped OAuth app); callback is `BOARD_URL/auth/pagerduty/callback` |
 | `PD_OAUTH_URL` | `https://identity.pagerduty.com` | PagerDuty OAuth server |
 | `SESSION_TTL` | `12h` | how long a sign-in lasts, min `5m` |
-| `SESSION_SECRET` | generated into `/data/session.key` | at least 32 characters |
+| `SHUTDOWN_DELAY` | `0s` | after SIGTERM, how long `/readyz` reports 503 before the server stops (e.g. `5s` in Kubernetes) |
+| `SESSION_SECRET` | generated into `session.key` next to `DB_FILE` | at least 32 characters |
 
 ## Layout
 
@@ -191,15 +212,18 @@ docker/Dockerfile        image build; context is src/, so .env and docs never en
 docs/                    PagerDuty API notes
 src/                     Go code (module pdboard)
   go.mod, go.sum
-  cmd/pdboard            entrypoint, graceful shutdown, `healthcheck` subcommand
+  cmd/pdboard            entrypoint, graceful shutdown, `healthcheck` subcommand (compose healthcheck)
   internal/config        env parsing
   internal/auth          sign-in: local user, OIDC (Authentik), PagerDuty OAuth, sessions,
                          in-memory PD credentials, login and API key pages
   internal/workspace     one in-memory board per PagerDuty credential, stopped on sign-out or idle
   internal/pagerduty     REST client: pagination, 429/5xx retry with ratelimit-reset
   internal/board         poller cache, HTTP handlers, sorting, embedded templates/CSS/JS
-  internal/groups        title-pattern groups, persisted
+  internal/groups        title-pattern groups (matching, validation)
+  internal/profiles      per-user settings in SQLite (groups, Tabs/Rows)
   internal/theme         Auto | Light | Dark choice from the cookie
+  internal/probes        /livez, /readyz
+  internal/metrics       Prometheus metrics and the /metrics handler
   internal/jsonfile      atomic JSON state files
 ```
 
@@ -210,6 +234,66 @@ cd src && go test ./...
 ```
 
 Without compose: `docker build -f docker/Dockerfile -t pdboard:local src`.
+
+## Kubernetes
+
+**Probes** (on the board port, no sign-in needed):
+
+| Path | Means | Fails when |
+|---|---|---|
+| `/livez` (also `/healthz`) | the process serves HTTP | never while it can answer; use for `livenessProbe` |
+| `/readyz` | the pod can take traffic | the SQLite database doesn't answer, or shutdown has started; use for `readinessProbe` |
+
+PagerDuty is not part of readiness on purpose: every user brings their own credential,
+and an outage there isn't fixed by moving traffic. On SIGTERM `/readyz` turns 503 at once,
+the server waits `SHUTDOWN_DELAY`, then lets open requests finish (up to 10 s) and exits.
+
+**Metrics**: Prometheus text format on `METRICS_PORT` (default 9090) at `/metrics`, a
+separate port that isn't routed through the board or an Ingress. Labels never contain user
+or credential data.
+
+| Metric | Labels |
+|---|---|
+| `pdboard_http_requests_total`, `pdboard_http_request_duration_seconds` | `route` (mux pattern), `method`, `code` |
+| `pdboard_pagerduty_requests_total`, `pdboard_pagerduty_request_duration_seconds` | `op` (e.g. `GET /incidents/{id}`), `code` (`error` = no response) |
+| `pdboard_polls_total`, `pdboard_poll_duration_seconds` | `result` (`ok`, `error`) |
+| `pdboard_incident_actions_total` | `action` (`acknowledge`, `resolve`), `result` (`ok`, `already_resolved`, `error`) |
+| `pdboard_logins_total` | `method` (`local`, `oidc`, `pagerduty`, `api_key`), `result` (`ok`, `failed`, `blocked`) |
+| `pdboard_boards` | boards running in memory (one per PagerDuty credential in use) |
+| `pdboard_pd_credentials` | sessions holding a PagerDuty token or key in memory |
+| `go_*`, `process_*` | Go runtime and process |
+
+**Run one replica.** Sessions' PagerDuty credentials live in the process memory and the
+settings are in one SQLite file, so use `replicas: 1`, `strategy: Recreate` and a
+`ReadWriteOnce` volume on `/data`.
+
+```yaml
+containers:
+  - name: pdboard
+    image: ghcr.io/alex-omk/pd_board:latest
+    ports:
+      - { name: http, containerPort: 8080 }
+      - { name: metrics, containerPort: 9090 }
+    env:
+      - { name: SHUTDOWN_DELAY, value: "5s" }
+    envFrom:
+      - secretRef: { name: pdboard }     # BOARD_*, OIDC_*, PD_OAUTH_*, SESSION_SECRET
+    livenessProbe:
+      httpGet: { path: /livez, port: http }
+      periodSeconds: 10
+      failureThreshold: 3
+    readinessProbe:
+      httpGet: { path: /readyz, port: http }
+      periodSeconds: 5
+      failureThreshold: 2
+    securityContext:
+      runAsNonRoot: true
+      readOnlyRootFilesystem: true
+      allowPrivilegeEscalation: false
+    volumeMounts:
+      - { name: data, mountPath: /data }
+terminationGracePeriodSeconds: 30
+```
 
 ## CI
 

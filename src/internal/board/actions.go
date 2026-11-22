@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"pdboard/internal/metrics"
 	"pdboard/internal/pagerduty"
 )
 
@@ -34,7 +35,8 @@ func NewIncidentActions(client StatusClient, fromEmail string, poller *Poller, d
 // Acknowledge first reads the incident's current status: since 2025-09-18
 // PagerDuty reopens a resolved incident when it is set to acknowledged, and
 // the board may still show an incident resolved in the last poll interval.
-func (a *IncidentActions) Acknowledge(ctx context.Context, id string) error {
+func (a *IncidentActions) Acknowledge(ctx context.Context, id string) (err error) {
+	defer func() { countAction("acknowledge", err) }()
 	current, err := a.client.GetIncident(ctx, id)
 	if err != nil {
 		return err
@@ -61,7 +63,8 @@ func (a *IncidentActions) Acknowledge(ctx context.Context, id string) error {
 
 // Resolve resolves an incident. If it is already resolved in PagerDuty there
 // is nothing to do; either way it leaves the board, which shows open incidents.
-func (a *IncidentActions) Resolve(ctx context.Context, id string) error {
+func (a *IncidentActions) Resolve(ctx context.Context, id string) (err error) {
+	defer func() { countAction("resolve", err) }()
 	current, err := a.client.GetIncident(ctx, id)
 	if err != nil {
 		return err
@@ -78,6 +81,17 @@ func (a *IncidentActions) Resolve(ctx context.Context, id string) error {
 	a.log.Info("incident resolved", "id", id, "number", inc.IncidentNumber)
 	a.removeFromBoard(id)
 	return nil
+}
+
+func countAction(action string, err error) {
+	result := "ok"
+	switch {
+	case errors.Is(err, ErrAlreadyResolved):
+		result = "already_resolved"
+	case err != nil:
+		result = "error"
+	}
+	metrics.Actions.WithLabelValues(action, result).Inc()
 }
 
 func (a *IncidentActions) updateBoard(inc pagerduty.Incident) {

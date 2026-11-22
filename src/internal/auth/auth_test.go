@@ -378,7 +378,7 @@ func callback(h http.Handler, flow *http.Cookie, q url.Values) *httptest.Respons
 
 func TestOIDCLogin(t *testing.T) {
 	idp := newFakeIDP(t)
-	_, h := newTestApp(t, Options{OIDC: idp.config()})
+	a, h := newTestApp(t, Options{OIDC: idp.config()})
 
 	loc, flow := startOIDC(t, h, "/?tab=high")
 	q := loc.Query()
@@ -399,6 +399,10 @@ func TestOIDCLogin(t *testing.T) {
 	req.AddCookie(sessionFrom(t, rec))
 	if body := do(h, req).Body.String(); body != "user=Olena Kovalenko" {
 		t.Errorf("signed-in user: %q", body)
+	}
+	// The profile key is the provider's stable "sub", not the name or email.
+	if u, _ := userOf(t, a, sessionFrom(t, rec)); u.Key() != "oidc:u-123" {
+		t.Errorf("OIDC profile key = %q", u.Key())
 	}
 }
 
@@ -551,7 +555,7 @@ func TestPagerDutyLogin(t *testing.T) {
 	req := httptest.NewRequest("GET", "/", nil)
 	req.AddCookie(c)
 	do(probe, req)
-	if got.Name != "Taras Shevchuk" || got.Method != methodPD || got.PD != (PDCredential{Token: "pd-user-token", OAuth: true, Email: "taras@example.com"}) {
+	if got.Name != "Taras Shevchuk" || got.Method != methodPD || got.PD != (PDCredential{Token: "pd-user-token", OAuth: true, Email: "taras@example.com"}) || got.Key() != "pagerduty:PU1" {
 		t.Errorf("user = %+v", got)
 	}
 
@@ -658,7 +662,7 @@ func TestAPIKeyForPasswordSession(t *testing.T) {
 	}
 	a, h := newTestApp(t, opt)
 	c := sessionFrom(t, do(h, loginForm("oncall", "pw", "/?tab=high")))
-	if u, ok := userOf(t, a, c); !ok || u.PD.Token != "" {
+	if u, ok := userOf(t, a, c); !ok || u.PD.Token != "" || u.Key() != "local:oncall" {
 		t.Fatalf("fresh password session must have no PagerDuty key: %+v %v", u, ok)
 	}
 

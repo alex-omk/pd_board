@@ -7,11 +7,11 @@
   <title>PD Board · {{.ActiveLabel}}</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
-<body data-refresh="{{.RefreshSeconds}}">
+<body data-refresh="{{.RefreshSeconds}}" data-tab="{{.ActiveTab}}" data-tz="{{.TimeZone}}" data-tz-auto="{{.TZAuto}}">
 <header class="top">
   <h1>PD Board</h1>
   <div class="top-status">
-    {{if .UpdatedAt}}<span>Updated {{.UpdatedAt}} <span class="muted">({{.TimeZone}})</span></span>{{end}}
+    <span class="updated">{{if .UpdatedAt}}Updated {{.UpdatedAt}} {{end}}<span class="tz-wrap"><button type="button" class="tz-btn" aria-haspopup="dialog" aria-expanded="false" title="Time zone{{if .TZAuto}}: Auto (browser){{end}}">{{template "icon-world"}}{{.TimeZone}}{{template "icon-chevron-down"}}</button></span></span>
     <span class="muted">auto-refresh {{.RefreshSeconds}}s</span>
     <form method="post" action="/refresh" class="refresh-form">
       <input type="hidden" name="back" value="{{.Self}}">
@@ -188,6 +188,14 @@
       <button type="submit" class="act act-primary">Create group</button>
     </div>
   </form>
+</template>
+
+<template id="tz-pop-tpl">
+  <div class="tz-pop" role="dialog" aria-label="Time zone">
+    <label class="tz-search">{{template "icon-search"}}<input type="search" class="tz-input" placeholder="Search time zone" autocomplete="off" spellcheck="false" aria-label="Search time zone"></label>
+    <div class="tz-list" role="listbox"></div>
+    <p class="tz-error" role="alert" hidden></p>
+  </div>
 </template>
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"pdboard/internal/metrics"
 	"pdboard/internal/pagerduty"
 )
 
@@ -121,12 +122,15 @@ func (p *Poller) refresh(ctx context.Context) {
 			return // shutting down
 		}
 		defer p.readyOnce.Do(func() { close(p.ready) })
+		metrics.Polls.WithLabelValues("error").Inc()
 		p.mu.Lock()
 		p.snap.Err, p.snap.ErrAt = err, now
 		p.mu.Unlock()
 		p.log.Error("refresh incidents", "err", err)
 		return
 	}
+	metrics.Polls.WithLabelValues("ok").Inc()
+	metrics.PollDuration.Observe(now.Sub(start).Seconds())
 	p.mu.Lock()
 	p.snap = Snapshot{Incidents: incidents, UpdatedAt: now}
 	p.mu.Unlock()

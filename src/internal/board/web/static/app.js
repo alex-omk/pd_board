@@ -86,18 +86,22 @@
     if (el) el.textContent = Math.max(0, (parseInt(el.textContent, 10) || 0) + delta);
   }
 
-  // Counters of the tabs that list this row.
+  // Tabs that list this row (same rules as the server): High and Low only
+  // hold incidents nobody has acknowledged yet.
   function rowTabs(tr) {
     if (tr.dataset.group) return [tr.dataset.group];
     const keys = ["all"];
     if (tr.dataset.status === "acknowledged") keys.push("acknowledged");
-    if (tr.dataset.urgency === "high" || tr.dataset.urgency === "low") keys.push(tr.dataset.urgency);
+    else if (tr.dataset.urgency === "high" || tr.dataset.urgency === "low") keys.push(tr.dataset.urgency);
     return keys;
   }
 
-  // The row's Acknowledge button becomes "Acked" (no page reload).
+  // The row's Acknowledge button becomes "Acked" (no page reload). The
+  // incident moves from High/Low to Acknowledged: counters follow, and if
+  // the open tab no longer lists it, the row fades out.
   function markAcked(tr) {
     if (!tr || tr.dataset.status === "acknowledged") return;
+    const before = rowTabs(tr);
     const form = tr.querySelector("form.ack-form");
     if (form) {
       const acked = document.createElement("span");
@@ -106,8 +110,11 @@
       form.replaceWith(acked);
     }
     tr.dataset.status = "acknowledged";
-    if (!tr.dataset.group) bumpCount("acknowledged", 1); // group tabs have no Acknowledged counter
-    refreshGroupRow(tr.dataset.parent);
+    const after = rowTabs(tr);
+    before.filter((k) => !after.includes(k)).forEach((k) => bumpCount(k, -1));
+    after.filter((k) => !before.includes(k)).forEach((k) => bumpCount(k, 1));
+    if (!after.includes(document.body.dataset.tab)) leaveView(tr);
+    else refreshGroupRow(tr.dataset.parent);
   }
 
   // Rows mode: a group row's count and button numbers follow its members; it
@@ -136,6 +143,12 @@
   function removeResolved(tr) {
     if (!tr || tr.classList.contains("leaving")) return;
     rowTabs(tr).forEach((k) => bumpCount(k, -1));
+    leaveView(tr);
+  }
+
+  // The row fades out of the current tab (counters are the caller's job).
+  function leaveView(tr) {
+    if (!tr || tr.classList.contains("leaving")) return;
     const tbody = tr.parentElement;
     tr.classList.add("leaving");
     setTimeout(() => {
@@ -181,6 +194,51 @@
       btn.disabled = false;
       label.textContent = resolving ? "Resolve" : "Acknowledge";
       showToast(err.message || String(err), true);
+    }
+  });
+
+  // Acknowledge / Resolve from the incident modal. Errors are shown inside the
+  // modal (the toast would be hidden behind it).
+  body.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button.modal-act");
+    if (!btn || btn.disabled) return;
+    const resolving = btn.dataset.action === "resolve";
+    const id = btn.dataset.id;
+    const label = btn.querySelector(".act-label");
+    const errBox = body.querySelector(".inc-act-error");
+    const tr = document.querySelector('tr.row[data-incident="' + CSS.escape(id) + '"]');
+    btn.disabled = true;
+    label.textContent = resolving ? "Resolving…" : "Acknowledging…";
+    if (errBox) errBox.hidden = true;
+    try {
+      await postJSON("/incidents/" + encodeURIComponent(id) + "/" + btn.dataset.action, new URLSearchParams());
+      if (resolving) {
+        const num = body.querySelector(".inc-head .num")?.textContent || "Incident";
+        dialog.close();
+        removeResolved(tr);
+        showToast(num + " resolved");
+      } else {
+        markAcked(tr);
+        const status = body.querySelector(".inc-head .status");
+        if (status) {
+          status.className = "status status-acknowledged";
+          status.textContent = "acknowledged";
+        }
+        const acked = document.createElement("span");
+        acked.className = "acked";
+        acked.innerHTML = btn.querySelector("svg").outerHTML + "Acked";
+        btn.replaceWith(acked);
+      }
+      updateSelection();
+    } catch (err) {
+      btn.disabled = false;
+      label.textContent = resolving ? "Resolve" : "Acknowledge";
+      if (errBox) {
+        errBox.textContent = err.message || String(err);
+        errBox.hidden = false;
+      } else {
+        showToast(err.message || String(err), true);
+      }
     }
   });
 
@@ -480,10 +538,134 @@
     if (refreshDue && !groupPop && !selectedRows().length) location.reload();
   });
 
-  // Auto-refresh waits while the modal or the Group popup is open or incidents
-  // are selected.
+  // Time zone: Auto (the browser's) or one the user picked, saved in their
+  // profile. The list comes from the browser; the server checks the name.
+  const tzBtn = document.querySelector(".tz-btn");
+  let tzPop = null;
+  // Old IANA names some browsers still report (same list as the server's).
+  const tzAliases = { "Europe/Kiev": "Europe/Kyiv", "Europe/Uzhgorod": "Europe/Kyiv", "Europe/Zaporozhye": "Europe/Kyiv",
+    "Asia/Calcutta": "Asia/Kolkata", "Asia/Saigon": "Asia/Ho_Chi_Minh", "Asia/Katmandu": "Asia/Kathmandu", "Asia/Rangoon": "Asia/Yangon" };
+  const canonTZ = (z) => tzAliases[z] || z;
+  const browserTZ = canonTZ(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+  const commonTZ = ["UTC", "Europe/Kyiv", "Europe/Warsaw", "Europe/Berlin", "Europe/London",
+    "America/New_York", "America/Chicago", "America/Los_Angeles", "Asia/Tokyo"];
+  const allTZ = (() => {
+    try {
+      const list = [...new Set(Intl.supportedValuesOf("timeZone").map(canonTZ))];
+      return list.includes("UTC") ? list : ["UTC", ...list];
+    } catch {
+      return commonTZ;
+    }
+  })();
+
+  function tzOffset(zone) {
+    try {
+      const part = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "shortOffset" })
+        .formatToParts(new Date()).find((p) => p.type === "timeZoneName");
+      const v = part ? part.value.replace("GMT", "UTC") : "";
+      return v === "UTC" ? "UTC+0" : v;
+    } catch {
+      return "";
+    }
+  }
+
+  function closeTZ() {
+    if (!tzPop) return;
+    tzPop.remove();
+    tzPop = null;
+    tzBtn.classList.remove("open");
+    tzBtn.setAttribute("aria-expanded", "false");
+    if (refreshDue && !dialog.open && !groupPop && !selectedRows().length) location.reload();
+  }
+
+  function renderTZ(filter) {
+    const list = tzPop.querySelector(".tz-list");
+    list.textContent = "";
+    const auto = document.body.dataset.tzAuto === "true";
+    const current = document.body.dataset.tz;
+    const add = (value, label, note, selected) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "tz-opt" + (selected ? " sel" : "");
+      b.dataset.value = value;
+      b.setAttribute("role", "option");
+      b.setAttribute("aria-selected", String(selected));
+      b.innerHTML = '<span class="tz-check"></span><span class="tz-name"></span><span class="tz-note muted"></span>';
+      b.querySelector(".tz-check").textContent = selected ? "✓" : "";
+      b.querySelector(".tz-name").textContent = label;
+      b.querySelector(".tz-note").textContent = note;
+      list.append(b);
+    };
+    const note = (text) => {
+      const p = document.createElement("p");
+      p.className = "tz-more muted";
+      p.textContent = text;
+      list.append(p);
+    };
+    const q = filter.trim().toLowerCase().replace(/\s+/g, "_");
+    if (!q) {
+      add("", "Auto (browser)", browserTZ + " · " + tzOffset(browserTZ), auto);
+      const hr = document.createElement("div");
+      hr.className = "tz-hr";
+      list.append(hr);
+      const zones = [...new Set([...(auto ? [] : [current]), ...commonTZ])];
+      zones.forEach((z) => add(z, z, tzOffset(z), !auto && z === current));
+      note("Type to search all " + allTZ.length + " time zones");
+      return;
+    }
+    const hits = allTZ.filter((z) => z.toLowerCase().includes(q)).slice(0, 50);
+    if (!hits.length) return note("No matching time zone");
+    hits.forEach((z) => add(z, z, tzOffset(z), !auto && z === current));
+  }
+
+  tzBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (tzPop) return closeTZ();
+    tzPop = document.getElementById("tz-pop-tpl").content.firstElementChild.cloneNode(true);
+    tzBtn.after(tzPop);
+    tzBtn.classList.add("open");
+    tzBtn.setAttribute("aria-expanded", "true");
+    renderTZ("");
+    const input = tzPop.querySelector(".tz-input");
+    input.addEventListener("input", () => renderTZ(input.value));
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        tzPop.querySelector(".tz-opt")?.click();
+      }
+    });
+    input.focus();
+  });
+
+  document.addEventListener("click", async (e) => {
+    if (!tzPop) return;
+    const opt = e.target.closest(".tz-opt");
+    if (!opt) {
+      if (!e.target.closest(".tz-pop")) closeTZ();
+      return;
+    }
+    const err = tzPop.querySelector(".tz-error");
+    err.hidden = true;
+    try {
+      await postJSON("/settings/timezone", new URLSearchParams({ tz: opt.dataset.value }));
+      location.reload(); // re-render every time on the page in the new zone
+    } catch (ex) {
+      err.textContent = ex.message || String(ex);
+      err.hidden = false;
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && tzPop) {
+      closeTZ();
+      tzBtn.focus();
+    }
+  });
+
+  // Auto-refresh waits while the modal, the Group or time zone popup is open
+  // or incidents are selected.
   setTimeout(() => {
-    if (dialog.open || groupPop || selectedRows().length) refreshDue = true;
+    if (dialog.open || groupPop || tzPop || selectedRows().length) refreshDue = true;
     else location.reload();
   }, refreshMs);
 

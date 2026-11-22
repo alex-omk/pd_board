@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -64,8 +65,8 @@ func TestBuildPageTabs(t *testing.T) {
 		"":                 "DB down|Cert expiry|Disk 80%|API 5xx",
 		"tab=all":          "DB down|Cert expiry|Disk 80%|API 5xx",
 		"tab=acknowledged": "Disk 80%|API 5xx",
-		"tab=high":         "DB down|API 5xx",
-		"tab=low":          "Cert expiry|Disk 80%",
+		"tab=high":         "DB down",     // API 5xx is acknowledged: Acknowledged only
+		"tab=low":          "Cert expiry", // Disk 80% is acknowledged: Acknowledged only
 		"tab=bogus":        "DB down|Cert expiry|Disk 80%|API 5xx",
 	}
 	for q, want := range cases {
@@ -86,7 +87,7 @@ func TestSorting(t *testing.T) {
 		"sort=assignee&dir=desc":        "Cert expiry|Disk 80%|DB down|API 5xx",
 		"sort=urgency":                  "DB down|API 5xx|Cert expiry|Disk 80%", // default dir: high first
 		"sort=nope&dir=asc":             "API 5xx|Disk 80%|Cert expiry|DB down", // falls back to created
-		"tab=high&sort=created&dir=asc": "API 5xx|DB down",
+		"tab=high&sort=created&dir=asc": "DB down",
 	}
 	for q, want := range cases {
 		if got := titles(page(snap, q)); got != want {
@@ -136,14 +137,36 @@ func TestHumanAge(t *testing.T) {
 	}
 }
 
-func newBoard(t *testing.T, snap Snapshot, f DetailsFetcher) (*Server, *groups.Store) {
+// testSettings is one user's settings kept in memory.
+type testSettings struct {
+	*groups.Store
+	mode string
+	tz   string
+}
+
+func newTestSettings() *testSettings { return &testSettings{Store: groups.NewStore(), mode: modeTabs} }
+
+func (s *testSettings) GroupMode() (string, error) { return s.mode, nil }
+func (s *testSettings) TimeZone() (string, error)  { return s.tz, nil }
+func (s *testSettings) SetTimeZone(tz string) error {
+	if _, ok := loadZone(tz); tz != "" && !ok {
+		return errors.New("unknown time zone")
+	}
+	s.tz = tz
+	return nil
+}
+func (s *testSettings) SetGroupMode(m string) error { s.mode = m; return nil }
+func (s *testSettings) list() []groups.Group        { gl, _ := s.All(); return gl }
+func settingsOf(srv *Server) *testSettings          { return srv.Settings(nil).(*testSettings) }
+
+func newBoard(t *testing.T, snap Snapshot, f DetailsFetcher) (*Server, *testSettings) {
 	t.Helper()
-	gstore, _ := groups.Open("")
+	gstore := newTestSettings()
 	kyiv, _ := time.LoadLocation("Europe/Kyiv")
 	srv, err := NewServer(Deps{
 		Snapshots: fakeSource{snap: snap},
 		Details:   NewDetailsCache(f, time.Minute),
-		Groups:    gstore,
+		Settings:  func(*http.Request) Settings { return gstore },
 		Location:  kyiv,
 		Log:       slog.New(slog.DiscardHandler),
 	})
@@ -164,23 +187,23 @@ func do(h http.Handler, r *http.Request) (*httptest.ResponseRecorder, string) {
 func TestIndexRenders(t *testing.T) {
 	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
 
-	rec, html := do(srv, httptest.NewRequest(http.MethodGet, "/?tab=low", nil))
+	rec, html := do(srv, httptest.NewRequest(http.MethodGet, "/?tab=acknowledged", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
 	}
 	for _, want := range []string{
-		"Disk 80%", "urgency-low", "Bob", "2026-11-19 11:00", "3h 0m ago", `class="tab tab-low active"`,
-		`data-incident="B"`, `aria-sort="descending"`,
+		"Disk 80%", "urgency-low", "Bob", "2026-11-19 11:00", "3h 0m ago", `class="tab tab-acknowledged active"`,
+		`data-incident="B"`, `aria-sort="descending"`, `data-tab="acknowledged"`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("body missing %q", want)
 		}
 	}
 	if strings.Contains(html, "DB down") {
-		t.Error("low tab must not show high incidents")
+		t.Error("acknowledged tab must not show triggered incidents")
 	}
 	if !strings.Contains(html, `class="act act-group group-btn"`) || strings.Contains(html, "excludes") {
-		t.Error("low tab must have Group buttons and no Exclude")
+		t.Error("acknowledged tab must have Group buttons and no Exclude")
 	}
 	// No Acker configured: no Acknowledge button, but already-acked incidents show Acked.
 	if strings.Contains(html, "/acknowledge") || !strings.Contains(html, `class="acked"`) {
@@ -329,11 +352,11 @@ func tabCounts(d pageData) map[string]int {
 }
 
 func TestGroupTabs(t *testing.T) {
-	gs, _ := groups.Open("")
+	gs := newTestSettings()
 	disk, _ := gs.Add("Disk", "disk *")
 	cloud, _ := gs.Add("Cloud", "*5xx*|*cert*")
 	broad, _ := gs.Add("Anything D", "d*") // later group: "DB down" lands here, "Disk 80%" stays in Disk
-	gl := gs.All()
+	gl := gs.list()
 	snap := Snapshot{Incidents: sample(), UpdatedAt: now}
 
 	q := func(tab string) url.Values { return url.Values{"tab": {tab}} }
@@ -385,7 +408,7 @@ func TestGroupEndpoints(t *testing.T) {
 	r := postForm("/groups", url.Values{"name": {"Disk"}, "pattern": {"Disk *"}, "back": {"/?sort=urgency&dir=asc"}})
 	r.Header.Set("Accept", "application/json")
 	rec, body := do(srv, r)
-	gl := srv.Groups.All()
+	gl := settingsOf(srv).list()
 	var created struct{ URL string }
 	json.Unmarshal([]byte(body), &created)
 	if rec.Code != http.StatusOK || len(gl) != 1 || created.URL != "/?dir=asc&sort=urgency&tab=g-"+gl[0].ID {
@@ -410,7 +433,7 @@ func TestGroupEndpoints(t *testing.T) {
 	}
 
 	rec, _ = do(srv, postForm("/groups/"+id+"/delete", url.Values{"back": {"/?tab=g-" + id + "&sort=urgency&dir=asc"}}))
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/?dir=asc&sort=urgency" || len(srv.Groups.All()) != 0 {
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/?dir=asc&sort=urgency" || len(settingsOf(srv).list()) != 0 {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 	if rec, _ := do(srv, postForm("/groups/nope/delete", nil)); rec.Code != http.StatusBadRequest {
@@ -420,7 +443,7 @@ func TestGroupEndpoints(t *testing.T) {
 	// Cross-site posts are rejected.
 	r = postForm("/groups", url.Values{"name": {"x"}, "pattern": {"x*"}})
 	r.Header.Set("Sec-Fetch-Site", "cross-site")
-	if rec, _ := do(srv, r); rec.Code != http.StatusForbidden || len(srv.Groups.All()) != 0 {
+	if rec, _ := do(srv, r); rec.Code != http.StatusForbidden || len(settingsOf(srv).list()) != 0 {
 		t.Errorf("cross-site create: %d", rec.Code)
 	}
 }
@@ -448,7 +471,7 @@ func TestGroupEdit(t *testing.T) {
 	if rec.Code != http.StatusOK || res.URL != "/?dir=asc&sort=urgency&tab=g-"+disk.ID {
 		t.Fatalf("update: %d %s", rec.Code, body)
 	}
-	if g := gs.All()[0]; g.Name != "Storage" || g.Pattern != "*db*|*disk*" {
+	if g := gs.list()[0]; g.Name != "Storage" || g.Pattern != "*db*|*disk*" {
 		t.Fatalf("not updated: %+v", g)
 	}
 	_, html = do(srv, httptest.NewRequest(http.MethodGet, "/?tab=g-"+disk.ID, nil))
@@ -554,9 +577,9 @@ func TestBulk(t *testing.T) {
 }
 
 func TestRowsMode(t *testing.T) {
-	gs, _ := groups.Open("")
+	gs := newTestSettings()
 	dbs, _ := gs.Add("Databases", "db *|*5xx*") // DB down (high, triggered) + API 5xx (high, acked)
-	gl := gs.All()
+	gl := gs.list()
 	snap := Snapshot{Incidents: sample(), UpdatedAt: now}
 	q := func(s string) url.Values { v, _ := url.ParseQuery(s); return v }
 
@@ -571,7 +594,7 @@ func TestRowsMode(t *testing.T) {
 	if strings.Join(keys, "|") != "all|acknowledged|high|low" {
 		t.Errorf("Rows mode must not have group tabs: %v", keys)
 	}
-	if c := tabCounts(d); c["all"] != 4 || c["high"] != 2 || c["acknowledged"] != 2 {
+	if c := tabCounts(d); c["all"] != 4 || c["high"] != 1 || c["low"] != 1 || c["acknowledged"] != 2 {
 		t.Errorf("group members must stay in regular counters: %v", c)
 	}
 
@@ -615,9 +638,9 @@ func TestRowsModeRendering(t *testing.T) {
 	srv.Actions = &fakeActions{}
 	g, _ := gs.Add("Databases", "db *|*5xx*")
 
-	rec, html := do(srv, httptest.NewRequest(http.MethodGet, "/?groups=rows", nil))
-	if c := rec.Result().Cookies(); len(c) != 1 || c[0].Name != groupModeCookie || c[0].Value != "rows" {
-		t.Errorf("mode cookie: %+v", c)
+	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/?groups=rows", nil))
+	if gs.mode != modeRows {
+		t.Errorf("the Rows choice must be saved in the user's settings, got %q", gs.mode)
 	}
 	for _, want := range []string{
 		`data-group-row="` + g.ID + `"`, `class="group-select"`, `2 incidents`, `class="group-pattern">db *|*5xx*`,
@@ -632,16 +655,12 @@ func TestRowsModeRendering(t *testing.T) {
 		t.Error("rows mode must not render group tabs")
 	}
 
-	// The cookie brings Rows back on a bare URL; groups=tabs switches back.
-	r := httptest.NewRequest(http.MethodGet, "/", nil)
-	r.AddCookie(&http.Cookie{Name: groupModeCookie, Value: "rows"})
-	if _, html := do(srv, r); !strings.Contains(html, `data-group-row="`) {
-		t.Error("cookie must keep Rows mode")
+	// The saved choice brings Rows back on a bare URL; groups=tabs switches back.
+	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil)); !strings.Contains(html, `data-group-row="`) {
+		t.Error("saved Rows mode must apply to a bare URL")
 	}
-	r = httptest.NewRequest(http.MethodGet, "/?groups=tabs", nil)
-	r.AddCookie(&http.Cookie{Name: groupModeCookie, Value: "rows"})
-	if _, html := do(srv, r); strings.Contains(html, `data-group-row="`) || !strings.Contains(html, `href="/?tab=g-`+g.ID) {
-		t.Error("groups=tabs must override the cookie")
+	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/?groups=tabs", nil)); strings.Contains(html, `data-group-row="`) || !strings.Contains(html, `href="/?tab=g-`+g.ID) || gs.mode != modeTabs {
+		t.Error("groups=tabs must switch back and be saved")
 	}
 
 	// Editing a group in Rows mode returns to the same page.
@@ -688,5 +707,96 @@ func TestThemeFromCookie(t *testing.T) {
 	if !strings.Contains(html, `<html lang="en" data-theme="light">`) || !strings.Contains(html, `class="seg-opt on" data-theme-set="light"`) ||
 		!strings.Contains(html, `/static/theme.js`) {
 		t.Error("light cookie: data-theme=light and Light selected")
+	}
+}
+
+// Each user sees and changes only their own groups.
+func TestGroupsPerUser(t *testing.T) {
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	users := map[string]*testSettings{"olena": newTestSettings(), "taras": newTestSettings()}
+	srv.Settings = func(r *http.Request) Settings { return users[r.Header.Get("X-Test-User")] }
+	as := func(user string, r *http.Request) *http.Request { r.Header.Set("X-Test-User", user); return r }
+
+	r := as("olena", postForm("/groups", url.Values{"name": {"Disk"}, "pattern": {"Disk *"}, "back": {"/"}}))
+	if rec, _ := do(srv, r); rec.Code != http.StatusSeeOther {
+		t.Fatalf("create: %d", rec.Code)
+	}
+	g := users["olena"].list()[0]
+	if _, html := do(srv, as("olena", httptest.NewRequest(http.MethodGet, "/", nil))); !strings.Contains(html, "g-"+g.ID) {
+		t.Error("Olena must see her group")
+	}
+	if _, html := do(srv, as("taras", httptest.NewRequest(http.MethodGet, "/", nil))); strings.Contains(html, "g-"+g.ID) {
+		t.Error("Taras must not see Olena's group")
+	}
+	do(srv, as("taras", postForm("/groups/"+g.ID+"/delete", url.Values{"back": {"/"}})))
+	if len(users["olena"].list()) != 1 {
+		t.Error("Taras must not delete Olena's group")
+	}
+}
+
+// Times follow the user's zone, else the browser's (cookie), else the fallback.
+func TestTimeZonePerUser(t *testing.T) {
+	srv, gs := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	srv.Location = time.UTC
+	page := func(cookie string) string {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		if cookie != "" {
+			r.Header.Set("Cookie", "pdboard_tz="+cookie)
+		}
+		_, html := do(srv, r)
+		return html
+	}
+	// sample(): "Disk 80%" was created 2026-11-19 09:00 UTC.
+	if html := page(""); !strings.Contains(html, "2026-11-19 09:00") || !strings.Contains(html, `data-tz="UTC" data-tz-auto="true"`) {
+		t.Error("no zone anywhere: fallback UTC, Auto")
+	}
+	if html := page("Europe/Kyiv"); !strings.Contains(html, "2026-11-19 11:00") || !strings.Contains(html, `data-tz="Europe/Kyiv" data-tz-auto="true"`) {
+		t.Error("Auto: the browser's zone from the cookie")
+	}
+	if html := page("Europe/Kiev"); !strings.Contains(html, `data-tz="Europe/Kyiv"`) {
+		t.Error("the old Europe/Kiev name must show as Europe/Kyiv")
+	}
+	if html := page("Mars/Base"); !strings.Contains(html, `data-tz="UTC"`) {
+		t.Error("a bogus cookie falls back to UTC")
+	}
+
+	r := postForm("/settings/timezone", url.Values{"tz": {"America/New_York"}})
+	r.Header.Set("Accept", "application/json")
+	if rec, body := do(srv, r); rec.Code != http.StatusOK || gs.tz != "America/New_York" {
+		t.Fatalf("save: %d %s", rec.Code, body)
+	}
+	if html := page("Europe/Kyiv"); !strings.Contains(html, "2026-11-19 04:00") || !strings.Contains(html, `data-tz="America/New_York" data-tz-auto="false"`) {
+		t.Error("a picked zone wins over the browser's")
+	}
+	r = postForm("/settings/timezone", url.Values{"tz": {"Mars/Base"}})
+	if rec, _ := do(srv, r); rec.Code != http.StatusBadRequest || gs.tz != "America/New_York" {
+		t.Error("an unknown zone must be refused")
+	}
+	if rec, _ := do(srv, postForm("/settings/timezone", url.Values{"tz": {""}})); rec.Code != http.StatusOK || gs.tz != "" {
+		t.Error("empty = back to Auto")
+	}
+}
+
+// High and Low hold only incidents nobody has acknowledged; an acknowledged
+// one is counted and listed under Acknowledged (and All) only.
+func TestHighLowOnlyUnacknowledged(t *testing.T) {
+	d := page(Snapshot{Incidents: sample(), UpdatedAt: now}, "")
+	if c := tabCounts(d); c["all"] != 4 || c["acknowledged"] != 2 || c["high"] != 1 || c["low"] != 1 {
+		t.Errorf("counts = %v", c)
+	}
+}
+
+func TestRoutePattern(t *testing.T) {
+	for req, want := range map[[2]string]string{
+		{"GET", "/"}:                             "GET /{$}",
+		{"GET", "/incidents/Q1ABC"}:              "GET /incidents/{id}",
+		{"POST", "/incidents/Q1ABC/acknowledge"}: "POST /incidents/{id}/acknowledge",
+		{"POST", "/groups/0a1b2c3d/delete"}:      "POST /groups/{id}/delete",
+		{"POST", "/settings/timezone"}:           "POST /settings/timezone",
+		{"GET", "/nope"}:                         "",
+	} {
+		if got := RoutePattern(httptest.NewRequest(req[0], req[1], nil)); got != want {
+			t.Errorf("%s %s: got %q, want %q", req[0], req[1], got, want)
+		}
 	}
 }

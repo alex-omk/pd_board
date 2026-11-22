@@ -54,6 +54,8 @@ type incidentView struct {
 	ErrorTitle string
 	Error      string
 
+	ActionsEnabled bool // Acknowledge / Resolve buttons next to "Open in PagerDuty"
+
 	ID           string
 	Number       int
 	Title        string
