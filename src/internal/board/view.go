@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -176,6 +177,16 @@ type pageData struct {
 	TZAuto         bool   // the zone is the browser's (Auto), not one the user picked
 	User           string // signed-in user's name; empty hides the header block
 	Theme          string // "light" or "dark" from the theme switch, "" = Auto
+
+	// Pagination of Items.
+	Page, Pages, PageSize int
+	Total, From, To       int // items in the tab; shown range (1-based)
+	PrevURL, NextURL      string
+	PageLinks             []pageLink
+	SizeOptions           []sizeOption
+
+	OnCall     *onCallView     // sidebar; nil = not available
+	TeamPicker *teamPickerView // header team list; nil = no picker
 }
 
 func pageURL(tab, sort, dir, mode string) string {
@@ -344,12 +355,102 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, interval time.Dur
 	for i := range d.Items {
 		if gv := d.Items[i].Group; gv != nil {
 			summarizeGroup(gv, rows, now)
+		}
+	}
+	paginate(&d, q)
+	for i := range d.Items {
+		if gv := d.Items[i].Group; gv != nil {
 			d.Rows = append(d.Rows, gv.Members...)
 		} else {
 			d.Rows = append(d.Rows, *d.Items[i].Row)
 		}
 	}
 	return d
+}
+
+// Rows per page: the allowed sizes and the default (same as package profiles).
+var pageSizes = []int{10, 20, 50}
+
+const defaultPageSize = 20
+
+type pageLink struct {
+	Label   string
+	URL     string
+	Current bool
+	Gap     bool // "…" between page numbers
+}
+
+type sizeOption struct {
+	N        int
+	URL      string
+	Selected bool
+}
+
+// parsePageSize reads ?size= (the handler fills it from the user's profile).
+func parsePageSize(q url.Values) int {
+	n, err := strconv.Atoi(q.Get("size"))
+	if err != nil || !slices.Contains(pageSizes, n) {
+		return defaultPageSize
+	}
+	return n
+}
+
+// withParam adds one query parameter to a board URL.
+func withParam(u, key, value string) string {
+	sep := "?"
+	if strings.Contains(u, "?") {
+		sep = "&"
+	}
+	return u + sep + key + "=" + url.QueryEscape(value)
+}
+
+// paginate cuts d.Items to the requested page. In Rows mode a group with its
+// members counts as one item. Page links keep the tab, sort and mode.
+func paginate(d *pageData, q url.Values) {
+	size := parsePageSize(q)
+	total := len(d.Items)
+	pages := max(1, (total+size-1)/size)
+	page, err := strconv.Atoi(q.Get("page"))
+	if err != nil || page < 1 {
+		page = 1
+	}
+	page = min(page, pages)
+	from, to := (page-1)*size, min(page*size, total)
+	d.Items = d.Items[from:to]
+
+	base := d.Self // tab, sort and mode, no page
+	at := func(p int) string {
+		if p == 1 {
+			return base
+		}
+		return withParam(base, "page", strconv.Itoa(p))
+	}
+	d.Page, d.Pages, d.PageSize, d.Total = page, pages, size, total
+	if total > 0 {
+		d.From, d.To = from+1, to
+	}
+	d.Self = at(page)
+	if page > 1 {
+		d.PrevURL = at(page - 1)
+	}
+	if page < pages {
+		d.NextURL = at(page + 1)
+	}
+	// 1 … 4 5 6 … 12: first, last and two around the current page.
+	last := 0
+	for p := 1; p <= pages; p++ {
+		if p != 1 && p != pages && (p < page-1 || p > page+1) {
+			continue
+		}
+		if last != 0 && p > last+1 {
+			d.PageLinks = append(d.PageLinks, pageLink{Label: "…", Gap: true})
+		}
+		d.PageLinks = append(d.PageLinks, pageLink{Label: strconv.Itoa(p), URL: at(p), Current: p == page})
+		last = p
+	}
+	for _, n := range pageSizes {
+		d.SizeOptions = append(d.SizeOptions, sizeOption{N: n, URL: withParam(base, "size", strconv.Itoa(n)), Selected: n == size})
+	}
 }
 
 // summarizeGroup fills the group row's columns from its members.

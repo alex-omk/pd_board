@@ -168,3 +168,54 @@ func TestTimeZone(t *testing.T) {
 		t.Errorf("back to Auto = %q", tz)
 	}
 }
+
+func TestPageSizeAndSchedule(t *testing.T) {
+	db, _ := Open("")
+	defer db.Close()
+	p := db.For("local:oncall", "oncall")
+	if n, err := p.PageSize(); err != nil || n != DefaultPageSize {
+		t.Fatalf("default page size = %d, %v", n, err)
+	}
+	if err := p.SetPageSize(50); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetPageSize(30); err == nil {
+		t.Error("30 is not an allowed page size")
+	}
+	if n, _ := p.PageSize(); n != 50 {
+		t.Errorf("page size = %d", n)
+	}
+	if id, _ := p.OnCallSchedule(); id != "" {
+		t.Errorf("default schedule = %q", id)
+	}
+	p.SetOnCallSchedule("PSCHED1")
+	if id, _ := p.OnCallSchedule(); id != "PSCHED1" {
+		t.Errorf("schedule = %q", id)
+	}
+	if n, _ := db.For("local:other", "").PageSize(); n != DefaultPageSize {
+		t.Error("another user keeps the default")
+	}
+}
+
+func TestTeamsSetting(t *testing.T) {
+	db, _ := Open("")
+	defer db.Close()
+	p := db.For("local:oncall", "oncall")
+	if v, _ := p.Teams(); v != "" {
+		t.Fatalf("default = %q", v)
+	}
+	for _, ok := range []string{"all", "mine", "PT1,PT2", ""} {
+		if err := p.SetTeams(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	p.SetTeams("PT1,PT2")
+	if v, _ := p.Teams(); v != "PT1,PT2" {
+		t.Errorf("teams = %q", v)
+	}
+	for _, bad := range []string{"PT1,,PT2", "x y", "PT1;drop"} {
+		if err := p.SetTeams(bad); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
+}

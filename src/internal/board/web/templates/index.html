@@ -9,7 +9,27 @@
 </head>
 <body data-refresh="{{.RefreshSeconds}}" data-tab="{{.ActiveTab}}" data-tz="{{.TimeZone}}" data-tz-auto="{{.TZAuto}}">
 <header class="top">
+  <div class="top-left">
   <h1>PD Board</h1>
+  {{with .TeamPicker}}
+  <span class="team-wrap">
+    <button type="button" class="team-btn" aria-haspopup="dialog" aria-expanded="false" data-mode="{{.Mode}}" title="Teams shown on the board">{{template "icon-users"}}<span class="team-label">{{.Label}}</span>{{template "icon-chevron-down"}}</button>
+    <template id="team-pop-tpl">
+      <div class="team-pop" role="dialog" aria-label="Teams">
+        <label class="tz-search">{{template "icon-search"}}<input type="search" class="team-input" placeholder="Search teams" autocomplete="off" spellcheck="false" aria-label="Search teams"></label>
+        <button type="button" class="team-opt team-quick{{if eq .Mode "all"}} sel{{end}}" data-value="all"><span class="cb{{if eq .Mode "all"}} on{{end}}"></span>All teams<span class="muted team-n">{{.AllCount}}</span></button>
+        {{if .HasMine}}<button type="button" class="team-opt team-quick{{if eq .Mode "mine"}} sel{{end}}" data-value="mine"><span class="cb{{if eq .Mode "mine"}} on{{end}}"></span>My teams<span class="muted team-n">{{.MineCount}}</span></button>{{end}}
+        <div class="tz-hr"></div>
+        <div class="team-list">
+          {{range .Teams}}<label class="team-opt team-item" data-name="{{.Name}}"><input type="checkbox" class="team-check" value="{{.ID}}"{{if .Selected}} checked{{end}}><span class="team-name">{{.Name}}</span>{{if .Mine}}<span class="tag">yours</span>{{end}}</label>{{end}}
+        </div>
+        {{if .Error}}<p class="tz-error">{{.Error}}</p>{{end}}
+        <p class="tz-error team-error" role="alert" hidden></p>
+      </div>
+    </template>
+  </span>
+  {{end}}
+  </div>
   <div class="top-status">
     <span class="updated">{{if .UpdatedAt}}Updated {{.UpdatedAt}} {{end}}<span class="tz-wrap"><button type="button" class="tz-btn" aria-haspopup="dialog" aria-expanded="false" title="Time zone{{if .TZAuto}}: Auto (browser){{end}}">{{template "icon-world"}}{{.TimeZone}}{{template "icon-chevron-down"}}</button></span></span>
     <span class="muted">auto-refresh {{.RefreshSeconds}}s</span>
@@ -71,6 +91,7 @@
   </span>
 </div>
 
+<div class="layout{{if .OnCall}} with-side{{end}}">
 <main>
 {{if .Loading}}
   <p class="empty">{{if .Err}}No data yet.{{else}}Loading incidents from PagerDuty…{{end}}</p>
@@ -128,8 +149,29 @@
     {{end}}
     </tbody>
   </table>
+  {{if .Total}}
+  <nav class="pager" aria-label="Pages">
+    <span class="muted">{{.From}}–{{.To}} of {{.Total}}</span>
+    <span class="pager-right">
+      <label class="pager-size"><span class="muted">Rows per page</span>
+        <select class="page-size" aria-label="Rows per page">
+          {{range .SizeOptions}}<option value="{{.URL}}"{{if .Selected}} selected{{end}}>{{.N}}</option>{{end}}
+        </select>
+      </label>
+      {{if gt .Pages 1}}
+      <span class="pages">
+        {{if .PrevURL}}<a class="pg" href="{{.PrevURL}}" aria-label="Previous page">‹</a>{{else}}<span class="pg off" aria-hidden="true">‹</span>{{end}}
+        {{range .PageLinks}}{{if .Gap}}<span class="pg gap">…</span>{{else if .Current}}<span class="pg on" aria-current="page">{{.Label}}</span>{{else}}<a class="pg" href="{{.URL}}">{{.Label}}</a>{{end}}{{end}}
+        {{if .NextURL}}<a class="pg" href="{{.NextURL}}" aria-label="Next page">›</a>{{else}}<span class="pg off" aria-hidden="true">›</span>{{end}}
+      </span>
+      {{end}}
+    </span>
+  </nav>
+  {{end}}
 {{end}}
 </main>
+{{with .OnCall}}{{template "oncall" .}}{{end}}
+</div>
 
 <dialog id="incident-dialog" class="dialog" aria-labelledby="incident-title">
   <div class="dialog-shell">
@@ -189,6 +231,55 @@
     </div>
   </form>
 </template>
+
+{{define "oncall"}}
+<aside class="side" aria-label="On call">
+  {{if .Error}}
+  <section class="side-card"><h2 class="side-title">{{template "icon-phone"}}On call</h2><p class="side-note">{{.Error}}</p></section>
+  {{end}}
+  {{if .Schedule}}
+  <section class="side-card">
+    <h2 class="side-title">{{template "icon-phone"}}On call now
+      <span class="side-sub">{{if .ScheduleURL}}<a href="{{.ScheduleURL}}" target="_blank" rel="noopener">{{.Schedule}}</a>{{else}}{{.Schedule}}{{end}}</span></h2>
+    {{range .Now}}
+    <div class="who"><span class="av c{{.Color}}">{{.Initials}}</span>
+      <span class="who-text">{{.Name}}{{if .Until}}<span class="muted">until {{.Until}} · {{.In}}</span>{{end}}</span>
+      {{if .Level}}<span class="lvl">L{{.Level}}</span>{{end}}</div>
+    {{else}}<p class="side-note">Nobody is on call in this schedule right now.</p>{{end}}
+    {{with .Next}}
+    <div class="who next"><span class="av c{{.Color}}">{{.Initials}}</span>
+      <span class="who-text">{{.Name}}<span class="muted">from {{.From}}</span></span><span class="lvl lvl-next">next</span></div>
+    {{end}}
+  </section>
+  {{if .Weeks}}
+  <section class="side-card">
+    <div class="cal-head">
+      <span class="cal-nav">
+        <a class="cal-arrow" href="{{.PrevURL}}" aria-label="Previous month">‹</a>
+        <span class="cal-month">{{.Month}}</span>
+        {{if .NextURL}}<a class="cal-arrow" href="{{.NextURL}}" aria-label="Next month">›</a>{{else}}<span class="cal-arrow off" aria-hidden="true">›</span>{{end}}
+      </span>
+      {{if gt (len .Schedules) 1}}
+      <select class="cal-schedule" aria-label="Schedule">
+        {{range .Schedules}}<option value="{{.URL}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}
+      </select>
+      {{end}}
+    </div>
+    <div class="cal" role="grid">
+      <span class="cal-dn">Mo</span><span class="cal-dn">Tu</span><span class="cal-dn">We</span><span class="cal-dn">Th</span><span class="cal-dn">Fr</span><span class="cal-dn">Sa</span><span class="cal-dn">Su</span>
+      {{range .Weeks}}{{range .}}
+      <div class="cal-d{{if .Out}} out{{end}}{{if .Today}} today{{end}}"{{if .Title}} title="{{.Title}}"{{end}}>
+        <span class="cal-n">{{.Day}}</span>
+        {{range .Chips}}<span class="chip c{{.Color}}">{{.Initials}}</span>{{end}}{{if .More}}<span class="chip more">+{{.More}}</span>{{end}}
+      </div>
+      {{end}}{{end}}
+    </div>
+    {{if .Legend}}<div class="cal-legend">{{range .Legend}}<span><i class="dot c{{.Color}}"></i>{{.Name}}</span>{{end}}</div>{{end}}
+  </section>
+  {{end}}
+  {{end}}
+</aside>
+{{end}}
 
 <template id="tz-pop-tpl">
   <div class="tz-pop" role="dialog" aria-label="Time zone">

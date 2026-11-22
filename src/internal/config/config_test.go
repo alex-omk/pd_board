@@ -27,8 +27,8 @@ func TestLoad(t *testing.T) {
 		!c.IgnoredTimezone || c.BoardPort != DefaultBoardPort || c.MetricsPort != DefaultMetricsPort {
 		t.Errorf("unexpected config %+v", c)
 	}
-	if !slices.Equal(c.TeamIDs, []string{"PABC123", "PDEF456"}) {
-		t.Errorf("TeamIDs = %v", c.TeamIDs)
+	if !c.IgnoredTeamIDs {
+		t.Error("PD_TEAM_IDS set: must be reported as ignored")
 	}
 }
 

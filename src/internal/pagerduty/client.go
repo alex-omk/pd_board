@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"pdboard/internal/metrics"
@@ -121,28 +123,85 @@ func (o ListIncidentsOptions) values() url.Values {
 type listIncidentsResponse struct {
 	Incidents []Incident `json:"incidents"`
 	More      bool       `json:"more"`
+	Total     int        `json:"total"`
 }
+
+// parallelPages is how many incident pages are fetched at once.
+const parallelPages = 6
 
 // ListIncidents fetches every incident matching opts, following pagination.
 func (c *Client) ListIncidents(ctx context.Context, opts ListIncidentsOptions) ([]Incident, error) {
-	var all []Incident
-	for offset := 0; ; offset += pageLimit {
-		if offset+pageLimit > offsetWindow {
-			return nil, fmt.Errorf("pagerduty: more than %d incidents match; narrow the filters", offsetWindow)
-		}
+	fetch := func(offset int, total bool) (listIncidentsResponse, error) {
 		q := opts.values()
 		q.Set("limit", strconv.Itoa(pageLimit))
 		q.Set("offset", strconv.Itoa(offset))
-
-		var page listIncidentsResponse
-		if err := c.get(ctx, "/incidents", q, &page); err != nil {
-			return nil, err
+		if total {
+			q.Set("total", "true")
 		}
-		all = append(all, page.Incidents...)
-		if !page.More || len(page.Incidents) == 0 {
-			return all, nil
+		var page listIncidentsResponse
+		err := c.get(ctx, "/incidents", q, &page)
+		return page, err
+	}
+	// The first page also says how many there are; the rest is fetched a
+	// few pages at a time (thousands of incidents would take a minute one
+	// page after another).
+	first, err := fetch(0, true)
+	if err != nil {
+		return nil, err
+	}
+	if !first.More || len(first.Incidents) == 0 {
+		return first.Incidents, nil
+	}
+	total := first.Total
+	if total <= 0 { // no total: one page after another
+		all := first.Incidents
+		for offset := pageLimit; ; offset += pageLimit {
+			if offset+pageLimit > offsetWindow {
+				return nil, fmt.Errorf("pagerduty: more than %d incidents match; narrow the filters", offsetWindow)
+			}
+			page, err := fetch(offset, false)
+			if err != nil {
+				return nil, err
+			}
+			all = append(all, page.Incidents...)
+			if !page.More || len(page.Incidents) == 0 {
+				return all, nil
+			}
 		}
 	}
+	if total > offsetWindow {
+		return nil, fmt.Errorf("pagerduty: %d incidents match, more than %d; narrow the filters", total, offsetWindow)
+	}
+	pages := (total + pageLimit - 1) / pageLimit
+	results := make([][]Incident, pages)
+	results[0] = first.Incidents
+	errs := make([]error, pages)
+	sem := make(chan struct{}, parallelPages)
+	var wg sync.WaitGroup
+	for i := 1; i < pages; i++ {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			page, err := fetch(i*pageLimit, false)
+			results[i], errs[i] = page.Incidents, err
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	// Incidents created during the fetch shift the pages: drop duplicates.
+	seen := make(map[string]bool, total)
+	all := make([]Incident, 0, total)
+	for _, page := range results {
+		for _, inc := range page {
+			if !seen[inc.ID] {
+				seen[inc.ID] = true
+				all = append(all, inc)
+			}
+		}
+	}
+	return all, nil
 }
 
 // GetIncident fetches a single incident by ID.
@@ -341,4 +400,155 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
+}
+
+// maxListed caps lists that are only shown, not processed (schedules).
+const maxListed = 500
+
+// ListSchedules returns the on-call schedules of the given teams (all
+// schedules the credential can see when teamIDs is empty), up to 500.
+func (c *Client) ListSchedules(ctx context.Context, teamIDs []string) ([]Schedule, error) {
+	var all []Schedule
+	for offset := 0; offset < maxListed; offset += pageLimit {
+		q := url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(offset)}}
+		for _, t := range teamIDs {
+			q.Add("team_ids[]", t)
+		}
+		var page struct {
+			Schedules []Schedule `json:"schedules"`
+			More      bool       `json:"more"`
+		}
+		if err := c.get(ctx, "/schedules", q, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.Schedules...)
+		if !page.More {
+			break
+		}
+	}
+	return all, nil
+}
+
+// ListOnCalls returns the on-call stretches of the given schedules and/or
+// escalation policies that overlap [since, until] (PagerDuty allows up to 90
+// days into the future).
+func (c *Client) ListOnCalls(ctx context.Context, scheduleIDs, policyIDs []string, since, until time.Time) ([]OnCall, error) {
+	var all []OnCall
+	for offset := 0; ; offset += pageLimit {
+		if offset+pageLimit > offsetWindow {
+			return nil, fmt.Errorf("pagerduty: more than %d on-calls match", offsetWindow)
+		}
+		q := url.Values{
+			"limit":     {strconv.Itoa(pageLimit)},
+			"offset":    {strconv.Itoa(offset)},
+			"since":     {since.UTC().Format(time.RFC3339)},
+			"until":     {until.UTC().Format(time.RFC3339)},
+			"time_zone": {"UTC"},
+		}
+		for _, id := range scheduleIDs {
+			q.Add("schedule_ids[]", id)
+		}
+		for _, id := range policyIDs {
+			q.Add("escalation_policy_ids[]", id)
+		}
+		var page struct {
+			OnCalls []OnCall `json:"oncalls"`
+			More    bool     `json:"more"`
+		}
+		if err := c.get(ctx, "/oncalls", q, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.OnCalls...)
+		if !page.More {
+			return all, nil
+		}
+	}
+}
+
+// ListEscalationPolicies returns the escalation policies of the given teams
+// (all the credential can see when teamIDs is empty), up to 500.
+func (c *Client) ListEscalationPolicies(ctx context.Context, teamIDs []string) ([]EscalationPolicy, error) {
+	var all []EscalationPolicy
+	for offset := 0; offset < maxListed; offset += pageLimit {
+		q := url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(offset)}}
+		for _, t := range teamIDs {
+			q.Add("team_ids[]", t)
+		}
+		var page struct {
+			EscalationPolicies []EscalationPolicy `json:"escalation_policies"`
+			More               bool               `json:"more"`
+		}
+		if err := c.get(ctx, "/escalation_policies", q, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.EscalationPolicies...)
+		if !page.More {
+			break
+		}
+	}
+	return all, nil
+}
+
+// Service is a PagerDuty service; only what the board needs.
+type Service struct {
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	EscalationPolicy Reference `json:"escalation_policy"`
+}
+
+// ListServices returns the services of the given teams, up to 500.
+func (c *Client) ListServices(ctx context.Context, teamIDs []string) ([]Service, error) {
+	var all []Service
+	for offset := 0; offset < maxListed; offset += pageLimit {
+		q := url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(offset)}}
+		for _, t := range teamIDs {
+			q.Add("team_ids[]", t)
+		}
+		var page struct {
+			Services []Service `json:"services"`
+			More     bool      `json:"more"`
+		}
+		if err := c.get(ctx, "/services", q, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.Services...)
+		if !page.More {
+			break
+		}
+	}
+	return all, nil
+}
+
+// ListTeams returns the teams the credential can see, up to 500.
+func (c *Client) ListTeams(ctx context.Context) ([]Team, error) {
+	var all []Team
+	for offset := 0; offset < maxListed; offset += pageLimit {
+		q := url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(offset)}}
+		var page struct {
+			Teams []Team `json:"teams"`
+			More  bool   `json:"more"`
+		}
+		if err := c.get(ctx, "/teams", q, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.Teams...)
+		if !page.More {
+			break
+		}
+	}
+	return all, nil
+}
+
+// MyTeams returns the teams of the user the token belongs to. Account-level
+// API keys have no user: PagerDuty answers with an error.
+func (c *Client) MyTeams(ctx context.Context) ([]Team, error) {
+	var out struct {
+		User struct {
+			Teams []Team `json:"teams"`
+		} `json:"user"`
+	}
+	if err := c.get(ctx, "/users/me", url.Values{"include[]": {"teams"}}, &out); err != nil {
+		return nil, err
+	}
+	return out.User.Teams, nil
 }

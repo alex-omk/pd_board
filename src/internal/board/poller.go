@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,7 +41,45 @@ type Poller struct {
 
 	mu   sync.RWMutex
 	snap Snapshot
+
+	// Team-following pollers fetch only the teams users currently show
+	// (Want), not every incident the credential can see.
+	followTeams bool
+	wantMu      sync.Mutex
+	wants       map[string]want // by user: the team set they show now
+	covered     teamCoverage    // what the snapshot holds
 }
+
+type want struct {
+	key string // sorted team IDs joined by ",", "*" = all
+	at  time.Time
+}
+
+type teamCoverage struct {
+	all   bool
+	teams map[string]bool
+}
+
+func (c teamCoverage) has(ids []string) bool {
+	if c.all {
+		return true
+	}
+	if ids == nil {
+		return false
+	}
+	for _, id := range ids {
+		if !c.teams[id] {
+			return false
+		}
+	}
+	return true
+}
+
+// wantTTL: a team set nobody has looked at for this long stops being polled.
+const wantTTL = 15 * time.Minute
+
+// wantWait bounds how long a page waits for newly wanted teams to load.
+const wantWait = 15 * time.Second
 
 // OpenIncidentsOptions returns the query for all open (triggered or
 // acknowledged) incidents of the given teams, newest first.
@@ -55,6 +94,85 @@ func OpenIncidentsOptions(teamIDs []string) pagerduty.ListIncidentsOptions {
 
 func NewPoller(lister IncidentLister, opts pagerduty.ListIncidentsOptions, interval time.Duration, log *slog.Logger) *Poller {
 	return &Poller{lister: lister, opts: opts, interval: interval, log: log, kick: make(chan struct{}, 1), ready: make(chan struct{})}
+}
+
+// NewTeamPoller polls open incidents of the teams asked for through Want
+// (nothing until someone asks).
+func NewTeamPoller(lister IncidentLister, interval time.Duration, log *slog.Logger) *Poller {
+	p := NewPoller(lister, OpenIncidentsOptions(nil), interval, log)
+	p.followTeams = true
+	p.wants = map[string]want{}
+	return p
+}
+
+// Want tells the poller that a user's page shows these teams (nil = all);
+// it replaces what that user showed before. If the snapshot doesn't hold
+// them yet, it fetches now and waits (bounded).
+func (p *Poller) Want(ctx context.Context, user string, teamIDs []string) {
+	if !p.followTeams {
+		return
+	}
+	key := "*"
+	if teamIDs != nil {
+		ids := slices.Clone(teamIDs)
+		slices.Sort(ids)
+		key = strings.Join(ids, ",")
+	}
+	p.wantMu.Lock()
+	p.wants[user] = want{key: key, at: time.Now()}
+	ok := p.covered.has(teamIDs)
+	p.wantMu.Unlock()
+	if ok {
+		return
+	}
+	// Not tied to the page: if the user leaves, the fetch still completes.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wantWait)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		p.refreshMu.Lock()
+		defer p.refreshMu.Unlock()
+		p.wantMu.Lock()
+		ok := p.covered.has(teamIDs) // another page may have fetched them meanwhile
+		p.wantMu.Unlock()
+		if !ok {
+			p.refresh(context.WithoutCancel(ctx))
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+// wantedTeams is the union of team sets asked for recently: all=true if
+// any page shows every team; none=true if nobody asked.
+func (p *Poller) wantedTeams() (ids []string, all, none bool) {
+	p.wantMu.Lock()
+	defer p.wantMu.Unlock()
+	set := map[string]bool{}
+	for user, w := range p.wants {
+		if time.Since(w.at) > wantTTL {
+			delete(p.wants, user)
+			continue
+		}
+		if w.key == "*" {
+			all = true
+			continue
+		}
+		for _, id := range strings.Split(w.key, ",") {
+			set[id] = true
+		}
+	}
+	if all {
+		return nil, true, false
+	}
+	for id := range set {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids, false, len(ids) == 0
 }
 
 func (p *Poller) Interval() time.Duration { return p.interval }
@@ -113,9 +231,28 @@ func (p *Poller) refresh(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, max(2*time.Minute, p.interval))
 	defer cancel()
 
+	opts := p.opts
+	var cov teamCoverage
+	if p.followTeams {
+		ids, all, none := p.wantedTeams()
+		if none { // nobody looks at this board yet
+			p.readyOnce.Do(func() { close(p.ready) })
+			return
+		}
+		opts.TeamIDs = ids
+		cov = teamCoverage{all: all, teams: map[string]bool{}}
+		for _, id := range ids {
+			cov.teams[id] = true
+		}
+	}
 	start := time.Now()
-	incidents, err := p.lister.ListIncidents(ctx, p.opts)
+	incidents, err := p.lister.ListIncidents(ctx, opts)
 	now := time.Now()
+	if err == nil && p.followTeams {
+		p.wantMu.Lock()
+		p.covered = cov
+		p.wantMu.Unlock()
+	}
 
 	if err != nil {
 		if ctx.Err() == context.Canceled {

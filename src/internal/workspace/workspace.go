@@ -33,7 +33,6 @@ const (
 
 type Options struct {
 	APIURL       string
-	TeamIDs      []string
 	PollInterval time.Duration
 	FromEmail    string // From for API keys that need it (account-level keys)
 	Location     *time.Location
@@ -120,17 +119,25 @@ func (m *Manager) get(cred auth.PDCredential) (*entry, error) {
 		client = pagerduty.NewUserClient(m.opt.APIURL, cred.Token, cred.Email, m.opt.HTTPClient)
 	}
 	log := m.opt.Log.With("pd", fp)
-	poller := board.NewPoller(client, board.OpenIncidentsOptions(m.opt.TeamIDs), m.opt.PollInterval, log)
+	poller := board.NewTeamPoller(client, m.opt.PollInterval, log)
 	details := board.NewDetailsCache(client, detailsTTL)
+	oncall := board.NewOnCallCache(client, log)
+	teams := board.NewTeamsCache(client)
 	deps := board.Deps{
 		Snapshots: poller,
 		Details:   details,
 		Settings:  m.opt.Settings,
+		OnCall:    oncall,
+		Teams:     teams,
 		Location:  m.opt.Location,
 		Log:       log,
 		UserName: func(r *http.Request) string {
 			u, _ := auth.UserFrom(r.Context())
 			return u.Name
+		},
+		UserKey: func(r *http.Request) string {
+			u, _ := auth.UserFrom(r.Context())
+			return u.Key()
 		},
 	}
 	deps.Actions = board.NewIncidentActions(client, m.opt.FromEmail, poller, details, log)

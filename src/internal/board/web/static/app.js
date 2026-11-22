@@ -538,6 +538,97 @@
     if (refreshDue && !groupPop && !selectedRows().length) location.reload();
   });
 
+  // Teams: every click applies at once (the page reloads with the new teams
+  // and the list opens again, so several teams can be ticked in a row). The
+  // choice is saved in the user's profile.
+  const teamBtn = document.querySelector(".team-btn");
+  let teamPop = null;
+  const reopenKey = "pdboard.teamPop";
+  const ticked = () => [...teamPop.querySelectorAll(".team-check:checked")].map((c) => c.value).join(",");
+
+  async function saveTeams(value, reopen) {
+    const err = teamPop?.querySelector(".team-error");
+    try {
+      await postJSON("/settings/teams", new URLSearchParams({ teams: value }));
+      if (reopen) {
+        try {
+          sessionStorage.setItem(reopenKey, teamPop.querySelector(".team-input").value);
+        } catch {}
+      }
+      // Back to page 1: the new teams have other incidents.
+      const u = new URL(location.href);
+      u.searchParams.delete("page");
+      location.href = u.pathname + u.search;
+    } catch (ex) {
+      if (err) {
+        err.textContent = ex.message || String(ex);
+        err.hidden = false;
+      }
+    }
+  }
+
+  function closeTeams() {
+    if (!teamPop) return;
+    teamPop.remove();
+    teamPop = null;
+    teamBtn.classList.remove("open");
+    teamBtn.setAttribute("aria-expanded", "false");
+    if (refreshDue && !dialog.open && !groupPop && !selectedRows().length) location.reload();
+  }
+
+  function openTeams(search) {
+    teamPop = document.getElementById("team-pop-tpl").content.firstElementChild.cloneNode(true);
+    teamBtn.after(teamPop);
+    teamBtn.classList.add("open");
+    teamBtn.setAttribute("aria-expanded", "true");
+    const input = teamPop.querySelector(".team-input");
+    const filter = () => {
+      const q = input.value.trim().toLowerCase();
+      for (const item of teamPop.querySelectorAll(".team-item")) item.hidden = q !== "" && !item.dataset.name.toLowerCase().includes(q);
+    };
+    input.addEventListener("input", filter);
+    input.value = search || "";
+    filter();
+    teamPop.addEventListener("change", (e) => {
+      if (e.target.matches(".team-check")) saveTeams(ticked() || "all", true);
+    });
+    input.focus();
+  }
+
+  teamBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (teamPop) closeTeams();
+    else openTeams("");
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!teamPop) return;
+    const quick = e.target.closest(".team-quick");
+    if (quick) return saveTeams(quick.dataset.value, false);
+    if (!e.target.closest(".team-pop")) closeTeams();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && teamPop) {
+      closeTeams();
+      teamBtn.focus();
+    }
+  });
+
+  // Reopen the list after a tick reloaded the page.
+  try {
+    const search = sessionStorage.getItem(reopenKey);
+    if (search !== null && teamBtn) {
+      sessionStorage.removeItem(reopenKey);
+      openTeams(search);
+    }
+  } catch {}
+
+  // Rows per page and the on-call schedule: each option's value is the URL to open.
+  document.addEventListener("change", (e) => {
+    if (e.target.matches("select.page-size, select.cal-schedule")) location.href = e.target.value;
+  });
+
   // Time zone: Auto (the browser's) or one the user picked, saved in their
   // profile. The list comes from the browser; the server checks the name.
   const tzBtn = document.querySelector(".tz-btn");
@@ -665,7 +756,7 @@
   // Auto-refresh waits while the modal, the Group or time zone popup is open
   // or incidents are selected.
   setTimeout(() => {
-    if (dialog.open || groupPop || tzPop || selectedRows().length) refreshDue = true;
+    if (dialog.open || groupPop || tzPop || teamPop || selectedRows().length) refreshDue = true;
     else location.reload();
   }, refreshMs);
 

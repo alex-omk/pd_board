@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -229,5 +232,100 @@ func TestCheckAccessRejected(t *testing.T) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnauthorized {
 		t.Errorf("want 401 APIError, got %v", err)
+	}
+}
+
+func TestSchedulesAndOnCalls(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch r.URL.Path {
+		case "/schedules":
+			if q.Get("team_ids[]") != "T1" {
+				t.Errorf("team filter = %q", q.Get("team_ids[]"))
+			}
+			w.Write([]byte(`{"schedules":[{"id":"S1","name":"Primary"},{"id":"S2","name":"Secondary"}],"more":false}`))
+		case "/oncalls":
+			if q.Get("schedule_ids[]") != "S1" || q.Get("since") != "2026-11-01T00:00:00Z" || q.Get("until") != "2026-12-01T00:00:00Z" {
+				t.Errorf("oncalls query = %v", q)
+			}
+			w.Write([]byte(`{"oncalls":[{"user":{"id":"U1","summary":"Taras"},"schedule":{"id":"S1"},"escalation_level":1,
+				"start":"2026-11-16T09:00:00Z","end":"2026-11-23T09:00:00Z"}],"more":false}`))
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "k", srv.Client())
+
+	s, err := c.ListSchedules(t.Context(), []string{"T1"})
+	if err != nil || len(s) != 2 || s[0].Name != "Primary" {
+		t.Fatalf("schedules = %+v, %v", s, err)
+	}
+	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	oc, err := c.ListOnCalls(t.Context(), []string{"S1"}, nil, since, since.AddDate(0, 1, 0))
+	if err != nil || len(oc) != 1 || oc[0].User.Summary != "Taras" || oc[0].EscalationLevel != 1 || oc[0].End == nil {
+		t.Fatalf("oncalls = %+v, %v", oc, err)
+	}
+}
+
+func TestListEscalationPolicies(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/escalation_policies" || r.URL.Query().Get("team_ids[]") != "T1" {
+			t.Errorf("unexpected %s %v", r.URL.Path, r.URL.Query())
+		}
+		w.Write([]byte(`{"escalation_policies":[{"id":"EP1","name":"Ops","escalation_rules":[
+			{"targets":[{"id":"S1","type":"schedule_reference","summary":"Primary","html_url":"https://x/schedules/S1"}]},
+			{"targets":[{"id":"U1","type":"user_reference","summary":"Taras"}]}]}],"more":false}`))
+	}))
+	defer srv.Close()
+	eps, err := NewClient(srv.URL, "k", srv.Client()).ListEscalationPolicies(t.Context(), []string{"T1"})
+	if err != nil || len(eps) != 1 || len(eps[0].EscalationRules) != 2 || eps[0].EscalationRules[0].Targets[0].Type != "schedule_reference" {
+		t.Fatalf("eps = %+v, %v", eps, err)
+	}
+}
+
+func TestTeams(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/teams":
+			w.Write([]byte(`{"teams":[{"id":"T1","name":"SRE"},{"id":"T2","name":"Payments"}],"more":false}`))
+		case "/users/me":
+			if r.URL.Query().Get("include[]") != "teams" {
+				t.Errorf("include = %q", r.URL.Query().Get("include[]"))
+			}
+			w.Write([]byte(`{"user":{"id":"U1","teams":[{"id":"T1","summary":"SRE","name":"SRE"}]}}`))
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "k", srv.Client())
+	if teams, err := c.ListTeams(t.Context()); err != nil || len(teams) != 2 || teams[1].Name != "Payments" {
+		t.Fatalf("teams = %+v, %v", teams, err)
+	}
+	if mine, err := c.MyTeams(t.Context()); err != nil || len(mine) != 1 || mine[0].ID != "T1" {
+		t.Fatalf("mine = %+v, %v", mine, err)
+	}
+}
+
+func TestListIncidentsParallelPages(t *testing.T) {
+	const total = 250
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		q := r.URL.Query()
+		offset, _ := strconv.Atoi(q.Get("offset"))
+		var incs []string
+		for i := offset; i < min(offset+100, total); i++ {
+			incs = append(incs, fmt.Sprintf(`{"id":"Q%03d"}`, i))
+		}
+		tot := "null"
+		if q.Get("total") == "true" {
+			tot = strconv.Itoa(total)
+		}
+		fmt.Fprintf(w, `{"incidents":[%s],"more":%v,"total":%s}`, strings.Join(incs, ","), offset+100 < total, tot)
+	}))
+	defer srv.Close()
+	got, err := NewClient(srv.URL, "k", srv.Client()).ListIncidents(t.Context(), ListIncidentsOptions{})
+	if err != nil || len(got) != total || got[0].ID != "Q000" || got[total-1].ID != "Q249" || calls.Load() != 3 {
+		t.Fatalf("got %d incidents (%v), %d calls, err %v", len(got), got[:min(2, len(got))], calls.Load(), err)
 	}
 }

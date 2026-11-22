@@ -24,11 +24,11 @@ const (
 type Config struct {
 	// PD_API_KEY is not read: users who sign in with a password or OIDC enter
 	// a key in the browser after signing in, and it is kept in memory only.
-	IgnoredAPIKey bool          // PD_API_KEY is set in the environment (ignored, warned about)
-	APIURL        string        // PD_API_URL
-	TeamIDs       []string      // PD_TEAM_IDS, comma/space separated
-	PollInterval  time.Duration // PD_POLL_INTERVAL
-	BoardPort     int           // BOARD_PORT: the board, /livez, /readyz
+	IgnoredAPIKey  bool          // PD_API_KEY is set in the environment (ignored, warned about)
+	APIURL         string        // PD_API_URL
+	IgnoredTeamIDs bool          // PD_TEAM_IDS is set (no longer used: users pick teams on the board)
+	PollInterval   time.Duration // PD_POLL_INTERVAL
+	BoardPort      int           // BOARD_PORT: the board, /livez, /readyz
 	// BOARD_TIMEZONE is not read: each user picks a time zone (or Auto, the
 	// browser's) in the board header.
 	IgnoredTimezone   bool
@@ -72,8 +72,9 @@ type PDOAuth struct {
 const DefaultPDOAuthURL = "https://identity.pagerduty.com"
 
 // PDOAuthScopes are the app's scopes: incidents (details modal, acknowledge,
-// resolve) and users.read for GET /users/me (who signed in).
-var PDOAuthScopes = []string{"incidents.read", "incidents.write", "users.read"}
+// resolve), users.read for GET /users/me (who signed in), and oncalls.read,
+// schedules.read, escalation_policies.read for the on-call sidebar.
+var PDOAuthScopes = []string{"incidents.read", "incidents.write", "users.read", "oncalls.read", "schedules.read", "escalation_policies.read", "teams.read"}
 
 // LocalEnabled reports whether login with BOARD_USERNAME/BOARD_PASSWORD is on.
 func (c Config) LocalEnabled() bool { return c.LocalUser != "" && c.LocalPassword != "" }
@@ -114,7 +115,7 @@ func load(getenv func(string) string) (Config, error) {
 	c := Config{
 		IgnoredAPIKey:     strings.TrimSpace(getenv("PD_API_KEY")) != "",
 		APIURL:            strings.TrimRight(get("PD_API_URL", DefaultAPIURL), "/"),
-		TeamIDs:           SplitList(getenv("PD_TEAM_IDS")),
+		IgnoredTeamIDs:    strings.TrimSpace(getenv("PD_TEAM_IDS")) != "",
 		DBFile:            strings.TrimSpace(getenv("DB_FILE")),
 		IgnoredGroupsFile: strings.TrimSpace(getenv("GROUPS_FILE")) != "",
 		FromEmail:         strings.TrimSpace(getenv("PD_FROM_EMAIL")),

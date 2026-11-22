@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,9 @@ type SnapshotSource interface {
 	Snapshot() Snapshot
 	Interval() time.Duration
 	RefreshNow(ctx context.Context, minAge time.Duration)
+	// Want says a user's page shows these teams (nil = all) and waits,
+	// bounded, until the snapshot holds them.
+	Want(ctx context.Context, user string, teamIDs []string)
 }
 
 type DetailsSource interface {
@@ -66,6 +70,12 @@ type Settings interface {
 	SetGroupMode(mode string) error
 	TimeZone() (string, error) // IANA name, "" = Auto (the browser's zone)
 	SetTimeZone(tz string) error
+	PageSize() (int, error) // rows per page: 10, 20 or 50
+	SetPageSize(n int) error
+	OnCallSchedule() (string, error) // schedule ID in the on-call sidebar, "" = first
+	SetOnCallSchedule(id string) error
+	Teams() (string, error) // "" (own teams, else all), "all", "mine" or "T1,T2"
+	SetTeams(v string) error
 }
 
 type Deps struct {
@@ -75,9 +85,15 @@ type Deps struct {
 	Settings func(*http.Request) Settings
 	Actions  Actions
 	Location *time.Location // zone when the user has none and the browser didn't say
-	Log      *slog.Logger
+	// OnCall feeds the on-call sidebar; nil hides it.
+	OnCall *OnCallCache
+	// Teams feeds the team picker; nil shows every incident without a picker.
+	Teams *TeamsCache
+	Log   *slog.Logger
 	// UserName returns the signed-in user's display name; nil = no sign-in.
 	UserName func(*http.Request) string
+	// UserKey identifies the signed-in user (which teams they poll for).
+	UserKey func(*http.Request) string
 }
 
 type Server struct {
@@ -125,6 +141,13 @@ func NewServer(d Deps) (*Server, error) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
 
+func (s *Server) userKey(r *http.Request) string {
+	if s.UserKey == nil {
+		return ""
+	}
+	return s.UserKey(r)
+}
+
 // routes are the board's pages and actions. RoutePattern names requests by
 // the same patterns (for metrics).
 var routes = []struct {
@@ -142,6 +165,7 @@ var routes = []struct {
 	{"POST /groups/{id}", func(s *Server) http.HandlerFunc { return s.handleGroupUpdate }},
 	{"POST /groups/{id}/delete", func(s *Server) http.HandlerFunc { return s.handleGroupDelete }},
 	{"POST /settings/timezone", func(s *Server) http.HandlerFunc { return s.handleTimeZone }},
+	{"POST /settings/teams", func(s *Server) http.HandlerFunc { return s.handleTeams }},
 }
 
 var routeMux = func() *http.ServeMux {
@@ -186,6 +210,25 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	} else {
 		q.Set("groups", mode)
 	}
+	// ?size=10|20|50 (the rows-per-page list) changes the saved choice.
+	if n, err := strconv.Atoi(q.Get("size")); err == nil && slices.Contains(pageSizes, n) {
+		if cur, _ := st.PageSize(); cur != n {
+			if err := st.SetPageSize(n); err != nil {
+				s.Log.Error("save page size", "err", err)
+			}
+		}
+		q.Del("page") // a new page size starts at page 1
+	} else if n, err := st.PageSize(); err == nil {
+		q.Set("size", strconv.Itoa(n))
+	}
+	// ?sched=<id> (the schedule list in the on-call sidebar) is saved too.
+	if id := q.Get("sched"); id != "" && incidentIDRe.MatchString(id) {
+		if cur, _ := st.OnCallSchedule(); cur == id {
+			// already saved
+		} else if err := st.SetOnCallSchedule(id); err != nil {
+			s.Log.Error("save on-call schedule", "err", err)
+		}
+	}
 	gl, err := st.All()
 	if err != nil {
 		s.Log.Error("load groups", "err", err)
@@ -193,8 +236,12 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	loc, auto := s.location(r, st)
-	data := buildPage(s.Snapshots.Snapshot(), gl, q, s.Snapshots.Interval(), loc, s.now())
+	sel, picker := s.teams(r.Context(), st)
+	s.Snapshots.Want(r.Context(), s.userKey(r), sel.IDs)
+	data := buildPage(forTeams(s.Snapshots.Snapshot(), sel.IDs), gl, q, s.Snapshots.Interval(), loc, s.now())
+	data.TeamPicker = picker
 	data.TZAuto = auto
+	data.OnCall = s.buildOnCall(r.Context(), st, q, data.Self, loc, s.now(), sel.IDs)
 	data.ActionsEnabled = s.Actions != nil
 	if s.UserName != nil {
 		data.User = s.UserName(r)
@@ -288,18 +335,21 @@ func (s *Server) handleGroupPreview(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"error": err.Error()})
 		return
 	}
-	gl, err := s.Settings(r).All()
+	st := s.Settings(r)
+	gl, err := st.All()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Couldn't load your groups"})
 		return
 	}
+	sel, _ := s.teams(r.Context(), st)
+	s.Snapshots.Want(r.Context(), s.userKey(r), sel.IDs)
 	if i := slices.IndexFunc(gl, func(g groups.Group) bool { return g.ID == id }); i >= 0 {
 		gl[i] = draft
 	} else {
 		gl = append(gl, draft)
 	}
 	key, n := groupTabKey(draft.ID), 0
-	for _, inc := range s.Snapshots.Snapshot().Incidents {
+	for _, inc := range forTeams(s.Snapshots.Snapshot(), sel.IDs).Incidents {
 		if groupOf(inc, gl) == key {
 			n++
 		}

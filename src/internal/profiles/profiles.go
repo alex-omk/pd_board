@@ -12,6 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite, works with CGO_ENABLED=0
@@ -51,6 +54,13 @@ var migrations = []string{
 	);`,
 	// IANA time zone picked by the user; '' = Auto (the browser's zone).
 	`ALTER TABLE profiles ADD COLUMN timezone TEXT NOT NULL DEFAULT '';`,
+	// Rows per page in the incident table, and the on-call schedule shown in
+	// the sidebar ('' = the first one).
+	`ALTER TABLE profiles ADD COLUMN page_size INTEGER NOT NULL DEFAULT 20;
+	ALTER TABLE profiles ADD COLUMN oncall_schedule TEXT NOT NULL DEFAULT '';`,
+	// Teams shown: '' = default (the user's own teams, else all), 'all',
+	// 'mine', or comma-separated team IDs.
+	`ALTER TABLE profiles ADD COLUMN teams TEXT NOT NULL DEFAULT '';`,
 }
 
 type DB struct {
@@ -317,4 +327,104 @@ func (p *Profile) SetTimeZone(tz string) error {
 func (d *DB) Ping(ctx context.Context) error {
 	var one int
 	return d.sql.QueryRowContext(ctx, "SELECT 1").Scan(&one)
+}
+
+// PageSizes are the allowed rows per page; DefaultPageSize is used until the
+// user picks one.
+var PageSizes = []int{10, 20, 50}
+
+const DefaultPageSize = 20
+
+// PageSize is the user's rows per page in the incident table.
+func (p *Profile) PageSize() (int, error) {
+	ctx, cancel := p.ctx()
+	defer cancel()
+	var n int
+	err := p.d.sql.QueryRowContext(ctx, `SELECT page_size FROM profiles WHERE user_key = ?`, p.key).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DefaultPageSize, nil
+	}
+	if err != nil {
+		return DefaultPageSize, fmt.Errorf("load settings: %w", err)
+	}
+	if !slices.Contains(PageSizes, n) {
+		return DefaultPageSize, nil
+	}
+	return n, nil
+}
+
+func (p *Profile) SetPageSize(n int) error {
+	if !slices.Contains(PageSizes, n) {
+		return fmt.Errorf("rows per page must be one of %v", PageSizes)
+	}
+	return p.setColumn("page_size", n)
+}
+
+// OnCallSchedule is the schedule ID shown in the on-call sidebar ("" = first).
+func (p *Profile) OnCallSchedule() (string, error) {
+	ctx, cancel := p.ctx()
+	defer cancel()
+	var id string
+	err := p.d.sql.QueryRowContext(ctx, `SELECT oncall_schedule FROM profiles WHERE user_key = ?`, p.key).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load settings: %w", err)
+	}
+	return id, nil
+}
+
+func (p *Profile) SetOnCallSchedule(id string) error { return p.setColumn("oncall_schedule", id) }
+
+// setColumn writes one settings column (a fixed name, never user input).
+func (p *Profile) setColumn(column string, value any) error {
+	ctx, cancel := p.ctx()
+	defer cancel()
+	tx, err := p.d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := p.ensure(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE profiles SET `+column+` = ? WHERE user_key = ?`, value, p.key); err != nil {
+		return fmt.Errorf("save settings: %w", err)
+	}
+	return tx.Commit()
+}
+
+var teamIDRe = regexp.MustCompile(`^[A-Za-z0-9]{1,32}$`)
+
+// Teams is the user's team choice: "" (default), "all", "mine" or IDs "T1,T2".
+func (p *Profile) Teams() (string, error) {
+	ctx, cancel := p.ctx()
+	defer cancel()
+	var v string
+	err := p.d.sql.QueryRowContext(ctx, `SELECT teams FROM profiles WHERE user_key = ?`, p.key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load settings: %w", err)
+	}
+	return v, nil
+}
+
+func (p *Profile) SetTeams(v string) error {
+	switch v {
+	case "", "all", "mine":
+	default:
+		ids := strings.Split(v, ",")
+		if len(ids) > 200 {
+			return errors.New("too many teams")
+		}
+		for _, id := range ids {
+			if !teamIDRe.MatchString(id) {
+				return fmt.Errorf("invalid team ID %q", id)
+			}
+		}
+	}
+	return p.setColumn("teams", v)
 }

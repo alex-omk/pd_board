@@ -5,8 +5,19 @@
 Web board for open PagerDuty incidents (Go, Docker).
 
 The backend polls `GET /incidents` (`statuses[]=triggered,acknowledged`, `date_range=all`,
-filtered by `PD_TEAM_IDS`) every `PD_POLL_INTERVAL` and keeps the result in memory;
+for the teams users of that credential currently show — the union of their picks, no team
+filter only if someone shows All teams; several pages at a time) every
+`PD_POLL_INTERVAL` and keeps the result in memory;
 the page renders from that cache, so viewers don't spend the PagerDuty rate limit.
+
+**Teams** (the list next to the title). Each user picks what the board shows: **All
+teams** (every team the credential can see), **My teams** (the user's own teams in
+PagerDuty; the default when they have any) or any set of teams ticked in the list
+(searchable; own teams first, marked "yours"). Every click applies at once; after a tick the
+page reloads and the list stays open, so several teams can be ticked in a row. The choice is saved in the user's profile. Counters, the table and the on-call
+sidebar all follow it; an incident of several teams shows if any of them is picked. An
+account-level API key has no "my teams", so it starts with all teams. Needs `teams.read`
+for PagerDuty OAuth sign-ins.
 
 Tabs: **All** (open incidents) · **Acknowledged** · **High** · **Low**, then one tab per group.
 High and Low list only incidents nobody has acknowledged yet; once acknowledged, an
@@ -47,7 +58,7 @@ Under each title there are row actions:
   tab edits the group's pattern and name (same form, **Save**); **×** deletes the group.
 
 **Groups are personal.** Every user has their own groups, their own Tabs | Rows
-choice and time zone; nobody sees or changes anyone else's, and a new user starts with none. They are
+choice, time zone, rows per page and on-call schedule; nobody sees or changes anyone else's, and a new user starts with none. They are
 stored per user in SQLite (`DB_FILE`, `/data/pdboard.db` in the image, on the
 `pdboard-data` volume). A user is identified per sign-in method: `local:<username>`,
 `oidc:<sub>` or `pagerduty:<PagerDuty user ID>`, so the same person signing in with
@@ -64,6 +75,24 @@ in the URL as `?groups=rows`):
   pattern, highest urgency, newest age, assignee(s), and **Acknowledge N**,
   **Resolve N**, **Edit**, **Ungroup**. Click the row to expand/collapse (remembered
   in the browser); its checkbox selects all members for the bottom bar.
+
+**Pages.** Under the table: "1–20 of 57", **Rows per page** (10 / 20 / 50, saved in the
+user's profile, default 20) and page links (`?page=2`). In Rows mode a group with its
+incidents counts as one row. Changing the tab, sort or page size goes back to page 1.
+
+**On call** (sidebar on the right, under the table on narrow screens), for the picked
+teams: the schedules their escalation policies page (schedules rarely name their team, so
+PagerDuty's team filter on schedules alone finds nothing), plus schedules tagged with the
+teams; with no schedules, the escalation policies themselves (found through the teams'
+services if the policies carry no team); everything the credential sees for All teams:
+- **On call now** in the selected schedule, by escalation level, with when the shift
+  ends, and who is **next**.
+- A **month calendar** with each day's on-call person (initials, a colour per person, the
+  exact shifts on hover). ‹ › change the month (PagerDuty gives up to 90 days ahead); with
+  several schedules a list picks one, saved in the profile.
+- Times follow the user's time zone. Answers are cached per credential for 3 minutes.
+- Needs `oncalls.read`, `schedules.read` and `escalation_policies.read`: a read-only account key has them; the
+  PagerDuty OAuth app must have these scopes (users sign in again after adding them).
 
 **Time zone** (the button after "Updated" in the header, e.g. `Europe/Kyiv ▾`). Every
 time on the board — Created, Updated, the incident modal — is shown in it; "4m ago" doesn't
@@ -150,7 +179,8 @@ PagerDuty app setup (Integrations → Developer Tools → App Registration → N
 Manager, Global Admin or Account Owner base role):
 
 - Functionality **OAuth 2.0** → Add → **Scoped OAuth**, keep **Confidential client** on.
-- Scopes: `incidents.read`, `incidents.write`, `users.read`.
+- Scopes: `incidents.read`, `incidents.write`, `users.read`, `oncalls.read`, `schedules.read`,
+  `escalation_policies.read`, `teams.read`.
 - Redirect URL: `BOARD_URL/auth/pagerduty/callback`, e.g.
   `http://127.0.0.1:8080/auth/pagerduty/callback` locally (PagerDuty may reject
   `http://localhost`; open the board as `http://127.0.0.1:8080` then).
@@ -166,7 +196,7 @@ OIDC uses `github.com/coreos/go-oidc/v3` (discovery, ID token verification) and
 ## Run
 
 ```bash
-cp .env.example .env   # set PD_TEAM_IDS and a sign-in method
+cp .env.example .env   # set a sign-in method
 docker compose up -d --build
 open http://localhost:8080
 ```
@@ -183,7 +213,7 @@ cd src && set -a && source ../.env && set +a && go run ./cmd/pdboard
 |---|---|---|
 | `PD_API_KEY` | — | **not used**: entered in the browser after sign-in, kept in memory (a set value is ignored with a warning) |
 | `PD_FROM_EMAIL` | — | only for an account-level key: email of the user to acknowledge as |
-| `PD_TEAM_IDS` | all teams | comma-separated team IDs |
+| `PD_TEAM_IDS` | — | **not used**: each user picks teams on the board (a set value is ignored with a warning) |
 | `PD_API_URL` | `https://api.pagerduty.com` | `https://api.eu.pagerduty.com` for EU |
 | `PD_POLL_INTERVAL` | `30s` | min `5s` |
 | `BOARD_TIMEZONE` | — | **not used**: each user picks a time zone in the header (a set value is ignored with a warning) |

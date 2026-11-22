@@ -520,7 +520,7 @@ func pdLogin(t *testing.T, f *fakePD, h http.Handler, next string) *httptest.Res
 	loc, _ := url.Parse(rec.Header().Get("Location"))
 	q := loc.Query()
 	if loc.Path != "/oauth/authorize" || q.Get("client_id") != "cid" || q.Get("code_challenge_method") != "S256" ||
-		q.Get("scope") != "incidents.read incidents.write users.read" || q.Get("redirect_uri") != "http://127.0.0.1:8080/auth/pagerduty/callback" {
+		q.Get("scope") != "incidents.read incidents.write users.read oncalls.read schedules.read escalation_policies.read teams.read" || q.Get("redirect_uri") != "http://127.0.0.1:8080/auth/pagerduty/callback" {
 		t.Fatalf("authorize URL: %s", loc)
 	}
 	f.mu.Lock()

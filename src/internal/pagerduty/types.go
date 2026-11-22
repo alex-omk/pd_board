@@ -119,3 +119,42 @@ type LogEntry struct {
 	Agent     *Reference `json:"agent"`
 	Note      string     `json:"note"`
 }
+
+// Schedule is an on-call schedule.
+type Schedule struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Summary string `json:"summary"`
+	HTMLURL string `json:"html_url"`
+}
+
+// OnCall is one contiguous stretch of time a user is on call for an
+// escalation policy level (through a schedule, or directly when Schedule is
+// nil). Start and End are nil for permanent on-calls.
+type OnCall struct {
+	User             Reference  `json:"user"`
+	Schedule         *Reference `json:"schedule"`
+	EscalationPolicy Reference  `json:"escalation_policy"`
+	EscalationLevel  int        `json:"escalation_level"`
+	Start            *time.Time `json:"start"`
+	End              *time.Time `json:"end"`
+}
+
+// EscalationPolicy is who gets paged, level by level.
+type EscalationPolicy struct {
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	EscalationRules []EscalationRule `json:"escalation_rules"`
+}
+
+// EscalationRule is one level; targets are schedule_reference or
+// user_reference objects.
+type EscalationRule struct {
+	Targets []Reference `json:"targets"`
+}
+
+// Team is a PagerDuty team.
+type Team struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}

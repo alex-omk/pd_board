@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,8 +25,9 @@ type fakeSource struct {
 	refreshes *int
 }
 
-func (f fakeSource) Snapshot() Snapshot      { return f.snap }
-func (f fakeSource) Interval() time.Duration { return 30 * time.Second }
+func (f fakeSource) Snapshot() Snapshot                     { return f.snap }
+func (f fakeSource) Interval() time.Duration                { return 30 * time.Second }
+func (f fakeSource) Want(context.Context, string, []string) {}
 func (f fakeSource) RefreshNow(context.Context, time.Duration) {
 	if f.refreshes != nil {
 		*f.refreshes++
@@ -140,8 +142,11 @@ func TestHumanAge(t *testing.T) {
 // testSettings is one user's settings kept in memory.
 type testSettings struct {
 	*groups.Store
-	mode string
-	tz   string
+	mode  string
+	tz    string
+	size  int
+	sched string
+	teams string
 }
 
 func newTestSettings() *testSettings { return &testSettings{Store: groups.NewStore(), mode: modeTabs} }
@@ -156,8 +161,19 @@ func (s *testSettings) SetTimeZone(tz string) error {
 	return nil
 }
 func (s *testSettings) SetGroupMode(m string) error { s.mode = m; return nil }
-func (s *testSettings) list() []groups.Group        { gl, _ := s.All(); return gl }
-func settingsOf(srv *Server) *testSettings          { return srv.Settings(nil).(*testSettings) }
+func (s *testSettings) PageSize() (int, error) {
+	if s.size == 0 {
+		return defaultPageSize, nil
+	}
+	return s.size, nil
+}
+func (s *testSettings) SetPageSize(n int) error           { s.size = n; return nil }
+func (s *testSettings) OnCallSchedule() (string, error)   { return s.sched, nil }
+func (s *testSettings) SetOnCallSchedule(id string) error { s.sched = id; return nil }
+func (s *testSettings) Teams() (string, error)            { return s.teams, nil }
+func (s *testSettings) SetTeams(v string) error           { s.teams = v; return nil }
+func (s *testSettings) list() []groups.Group              { gl, _ := s.All(); return gl }
+func settingsOf(srv *Server) *testSettings                { return srv.Settings(nil).(*testSettings) }
 
 func newBoard(t *testing.T, snap Snapshot, f DetailsFetcher) (*Server, *testSettings) {
 	t.Helper()
@@ -798,5 +814,113 @@ func TestRoutePattern(t *testing.T) {
 		if got := RoutePattern(httptest.NewRequest(req[0], req[1], nil)); got != want {
 			t.Errorf("%s %s: got %q, want %q", req[0], req[1], got, want)
 		}
+	}
+}
+
+func TestPagination(t *testing.T) {
+	var incs []pagerduty.Incident
+	for i := range 25 {
+		incs = append(incs, pagerduty.Incident{ID: "P" + strconv.Itoa(100+i), Title: "Incident " + strconv.Itoa(i), Status: "triggered",
+			Urgency: "high", CreatedAt: now.Add(-time.Duration(i) * time.Minute)})
+	}
+	snap := Snapshot{Incidents: incs, UpdatedAt: now}
+	d := page(snap, "size=10&page=2")
+	if d.Page != 2 || d.Pages != 3 || d.Total != 25 || d.From != 11 || d.To != 20 || len(d.Rows) != 10 || d.Rows[0].Title != "Incident 10" {
+		t.Fatalf("page 2: %+v", d)
+	}
+	if d.PrevURL != "/" || d.NextURL != "/?page=3" || d.Self != "/?page=2" {
+		t.Errorf("links: prev %q next %q self %q", d.PrevURL, d.NextURL, d.Self)
+	}
+	if len(d.SizeOptions) != 3 || !d.SizeOptions[0].Selected || d.SizeOptions[2].URL != "/?size=50" {
+		t.Errorf("size options: %+v", d.SizeOptions)
+	}
+	if d := page(snap, "size=10&page=99"); d.Page != 3 || len(d.Rows) != 5 {
+		t.Errorf("past the end clamps to the last page: %d %d", d.Page, len(d.Rows))
+	}
+	if d := page(snap, "tab=high&sort=urgency&size=20"); d.Pages != 2 || !strings.Contains(d.NextURL, "tab=high") || !strings.Contains(d.NextURL, "page=2") {
+		t.Errorf("tab and sort kept: %q", d.NextURL)
+	}
+	if d := page(snap, "size=7"); d.PageSize != 20 {
+		t.Errorf("unknown size falls back to 20: %d", d.PageSize)
+	}
+	// Many pages: 1 … 4 5 6 … 13
+	var many []pagerduty.Incident
+	for i := range 130 {
+		many = append(many, pagerduty.Incident{ID: "M" + strconv.Itoa(1000+i), Status: "triggered", CreatedAt: now})
+	}
+	var labels []string
+	for _, l := range page(Snapshot{Incidents: many, UpdatedAt: now}, "size=10&page=5").PageLinks {
+		labels = append(labels, l.Label)
+	}
+	if strings.Join(labels, " ") != "1 … 4 5 6 … 13" {
+		t.Errorf("page links = %v", labels)
+	}
+}
+
+func TestPageSizeSaved(t *testing.T) {
+	srv, gs := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	do(srv, httptest.NewRequest(http.MethodGet, "/?size=50", nil))
+	if gs.size != 50 {
+		t.Errorf("size not saved: %d", gs.size)
+	}
+	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil)); !strings.Contains(html, `<option value="/?size=50" selected>50</option>`) {
+		t.Error("saved size must be selected")
+	}
+}
+
+type fakeTeams struct {
+	all, mine []pagerduty.Team
+	mineErr   error
+}
+
+func (f fakeTeams) ListTeams(context.Context) ([]pagerduty.Team, error) { return f.all, nil }
+func (f fakeTeams) MyTeams(context.Context) ([]pagerduty.Team, error)   { return f.mine, f.mineErr }
+
+func TestTeamFilter(t *testing.T) {
+	incs := sample() // A, B, C, D
+	team := func(id string) []pagerduty.Reference { return []pagerduty.Reference{{ID: id}} }
+	incs[0].Teams, incs[1].Teams = team("T1"), team("T1")
+	incs[2].Teams = team("T2")
+	incs[3].Teams = append(team("T2"), pagerduty.Reference{ID: "T3"})
+	srv, gs := newBoard(t, Snapshot{Incidents: incs, UpdatedAt: now}, &fakeFetcher{})
+	all := []pagerduty.Team{{ID: "T1", Name: "SRE"}, {ID: "T2", Name: "Payments"}, {ID: "T3", Name: "Data"}}
+	srv.Teams = NewTeamsCache(fakeTeams{all: all, mine: []pagerduty.Team{{ID: "T1", Name: "SRE"}}})
+
+	shown := func() string {
+		_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
+		var ids []string
+		for _, id := range []string{"A", "B", "C", "D"} {
+			if strings.Contains(html, `data-incident="`+id+`"`) {
+				ids = append(ids, id)
+			}
+		}
+		return strings.Join(ids, "")
+	}
+	// Default: the user's own teams.
+	if got := shown(); got != "AB" {
+		t.Errorf("default (my teams) = %s", got)
+	}
+	gs.teams = "all"
+	if got := shown(); got != "ABCD" {
+		t.Errorf("all = %s", got)
+	}
+	gs.teams = "T3"
+	if got := shown(); got != "D" {
+		t.Errorf("T3 = %s", got)
+	}
+	r := postForm("/settings/teams", url.Values{"teams": {"T2,T3"}})
+	if rec, _ := do(srv, r); rec.Code != http.StatusOK || gs.teams != "T2,T3" {
+		t.Errorf("save: %d %q", rec.Code, gs.teams)
+	}
+	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(html, `<span class="team-label">Payments, Data</span>`) || !strings.Contains(html, `value="T2" checked`) {
+		t.Error("label and ticks must follow the choice")
+	}
+
+	// Account-level key: no "my teams", default is all.
+	srv.Teams = NewTeamsCache(fakeTeams{all: all, mineErr: &pagerduty.APIError{StatusCode: 400}})
+	gs.teams = ""
+	if got := shown(); got != "ABCD" {
+		t.Errorf("no own teams: default all, got %s", got)
 	}
 }

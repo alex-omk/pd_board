@@ -54,6 +54,9 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if cfg.IgnoredTeamIDs {
+		log.Warn("PD_TEAM_IDS is ignored: each user picks teams in the board header; remove it from .env")
+	}
 	if cfg.IgnoredTimezone {
 		log.Warn("BOARD_TIMEZONE is ignored: each user picks a time zone (or Auto, the browser's) in the board header; remove it from .env")
 	}
@@ -101,7 +104,6 @@ func run(log *slog.Logger) error {
 
 	boards = workspace.New(workspace.Options{
 		APIURL:       cfg.APIURL,
-		TeamIDs:      cfg.TeamIDs,
 		PollInterval: cfg.PollInterval,
 		FromEmail:    cfg.FromEmail,
 		Location:     time.UTC, // only until the browser reports its zone
@@ -168,7 +170,7 @@ func run(log *slog.Logger) error {
 	}()
 	go func() {
 		log.Info("pd_board listening", "port", cfg.BoardPort, "api", cfg.APIURL,
-			"teams", cfg.TeamIDs, "poll", cfg.PollInterval,
+			"poll", cfg.PollInterval,
 			"login_local", cfg.LocalEnabled(), "login_oidc", cfg.OIDC != nil, "login_pagerduty", cfg.PDOAuth != nil)
 		errCh <- srv.ListenAndServe()
 	}()
