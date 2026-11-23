@@ -143,6 +143,10 @@
 
 * { box-sizing: border-box; }
 
+/* Keep room for the scrollbar on short pages too, so switching between a
+   long and a short tab doesn't shift everything sideways. */
+html { scrollbar-gutter: stable; }
+
 body {
   margin: 0;
   padding: 0 24px 32px;
@@ -1011,3 +1015,26 @@ a.cal-arrow:hover { color: var(--text); background: var(--row-hover); }
 .team-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .team-item .tag { margin-left: auto; padding: 0 5px; border: 1px solid var(--act-border); border-radius: 4px; color: var(--muted); font-size: 10px; }
 .team-item[hidden] { display: none; }
+
+/* "Assigned to" filter: the funnel in the column header and its list
+   (the list itself reuses the team picker's styles). */
+.af-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 4px;
+  padding: 1px 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.af-btn:hover { color: var(--text); border-color: var(--act-border); }
+.af-btn.on, .af-btn.open { color: var(--accent); border-color: var(--accent); }
+.af-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.af-btn .icon { width: 13px; height: 13px; }
+.af-none { margin: 6px 8px; font-size: 12px; }
+.af-empty td { padding: 18px 14px; text-align: center; }

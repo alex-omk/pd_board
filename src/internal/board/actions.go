@@ -15,21 +15,20 @@ var ErrAlreadyResolved = errors.New("Incident is already resolved")
 
 type StatusClient interface {
 	GetIncident(ctx context.Context, id string) (pagerduty.Incident, error)
-	SetIncidentStatus(ctx context.Context, id, status, fromEmail string) (pagerduty.Incident, error)
+	SetIncidentStatus(ctx context.Context, id, status string) (pagerduty.Incident, error)
 }
 
 // IncidentActions acknowledges and resolves incidents in PagerDuty and makes
 // the board reflect it right away instead of waiting for the next poll.
 type IncidentActions struct {
-	client    StatusClient
-	fromEmail string
-	poller    *Poller
-	details   *DetailsCache
-	log       *slog.Logger
+	client  StatusClient
+	poller  *Poller
+	details *DetailsCache
+	log     *slog.Logger
 }
 
-func NewIncidentActions(client StatusClient, fromEmail string, poller *Poller, details *DetailsCache, log *slog.Logger) *IncidentActions {
-	return &IncidentActions{client: client, fromEmail: fromEmail, poller: poller, details: details, log: log}
+func NewIncidentActions(client StatusClient, poller *Poller, details *DetailsCache, log *slog.Logger) *IncidentActions {
+	return &IncidentActions{client: client, poller: poller, details: details, log: log}
 }
 
 // Acknowledge first reads the incident's current status: since 2025-09-18
@@ -52,7 +51,7 @@ func (a *IncidentActions) Acknowledge(ctx context.Context, id string) (err error
 		return nil
 	}
 
-	inc, err := a.client.SetIncidentStatus(ctx, id, pagerduty.StatusAcknowledged, a.fromEmail)
+	inc, err := a.client.SetIncidentStatus(ctx, id, pagerduty.StatusAcknowledged)
 	if err != nil {
 		return err
 	}
@@ -74,7 +73,7 @@ func (a *IncidentActions) Resolve(ctx context.Context, id string) (err error) {
 		a.removeFromBoard(id)
 		return nil
 	}
-	inc, err := a.client.SetIncidentStatus(ctx, id, pagerduty.StatusResolved, a.fromEmail)
+	inc, err := a.client.SetIncidentStatus(ctx, id, pagerduty.StatusResolved)
 	if err != nil {
 		return err
 	}

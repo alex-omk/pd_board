@@ -16,27 +16,16 @@ const (
 	DefaultAPIURL       = "https://api.pagerduty.com"
 	DefaultBoardPort    = 8080
 	DefaultMetricsPort  = 9090
-	MaxShutdownDelay    = time.Minute
 	DefaultPollInterval = 30 * time.Second
 	MinPollInterval     = 5 * time.Second
 )
 
 type Config struct {
-	// PD_API_KEY is not read: users who sign in with a password or OIDC enter
-	// a key in the browser after signing in, and it is kept in memory only.
-	IgnoredAPIKey  bool          // PD_API_KEY is set in the environment (ignored, warned about)
-	APIURL         string        // PD_API_URL
-	IgnoredTeamIDs bool          // PD_TEAM_IDS is set (no longer used: users pick teams on the board)
-	PollInterval   time.Duration // PD_POLL_INTERVAL
-	BoardPort      int           // BOARD_PORT: the board, /livez, /readyz
-	// BOARD_TIMEZONE is not read: each user picks a time zone (or Auto, the
-	// browser's) in the board header.
-	IgnoredTimezone   bool
-	DBFile            string        // DB_FILE: SQLite with per-user settings; empty = in memory
-	MetricsPort       int           // METRICS_PORT: Prometheus /metrics
-	ShutdownDelay     time.Duration // SHUTDOWN_DELAY: wait after readiness turns 503 before stopping
-	IgnoredGroupsFile bool          // GROUPS_FILE is set (no longer used)
-	FromEmail         string        // PD_FROM_EMAIL; only needed with an account-level API key
+	APIURL       string        // PD_API_URL
+	PollInterval time.Duration // PD_POLL_INTERVAL
+	BoardPort    int           // BOARD_PORT: the board, /livez, /readyz
+	MetricsPort  int           // METRICS_PORT: Prometheus /metrics
+	DBFile       string        // DB_FILE: SQLite with per-user settings; empty = in memory
 
 	// Sign-in. At least one method must be configured; with both, the login
 	// page offers both.
@@ -113,18 +102,11 @@ func load(getenv func(string) string) (Config, error) {
 	}
 
 	c := Config{
-		IgnoredAPIKey:     strings.TrimSpace(getenv("PD_API_KEY")) != "",
-		APIURL:            strings.TrimRight(get("PD_API_URL", DefaultAPIURL), "/"),
-		IgnoredTeamIDs:    strings.TrimSpace(getenv("PD_TEAM_IDS")) != "",
-		DBFile:            strings.TrimSpace(getenv("DB_FILE")),
-		IgnoredGroupsFile: strings.TrimSpace(getenv("GROUPS_FILE")) != "",
-		FromEmail:         strings.TrimSpace(getenv("PD_FROM_EMAIL")),
+		APIURL: strings.TrimRight(get("PD_API_URL", DefaultAPIURL), "/"),
+		DBFile: strings.TrimSpace(getenv("DB_FILE")),
 	}
 
 	var errs []error
-	if c.FromEmail != "" && !strings.Contains(c.FromEmail, "@") {
-		errs = append(errs, errors.New("PD_FROM_EMAIL must be an email address"))
-	}
 
 	interval, err := time.ParseDuration(get("PD_POLL_INTERVAL", DefaultPollInterval.String()))
 	switch {
@@ -134,8 +116,6 @@ func load(getenv func(string) string) (Config, error) {
 		errs = append(errs, fmt.Errorf("PD_POLL_INTERVAL must be at least %s", MinPollInterval))
 	}
 	c.PollInterval = interval
-
-	c.IgnoredTimezone = strings.TrimSpace(getenv("BOARD_TIMEZONE")) != ""
 
 	var perr error
 	if c.BoardPort, perr = Port(getenv, "BOARD_PORT", DefaultBoardPort); perr != nil {
@@ -147,14 +127,6 @@ func load(getenv func(string) string) (Config, error) {
 	if c.BoardPort == c.MetricsPort {
 		errs = append(errs, fmt.Errorf("BOARD_PORT and METRICS_PORT must differ (both %d)", c.BoardPort))
 	}
-	delay, err := time.ParseDuration(get("SHUTDOWN_DELAY", "0s"))
-	switch {
-	case err != nil:
-		errs = append(errs, fmt.Errorf("SHUTDOWN_DELAY: %w", err))
-	case delay < 0 || delay > MaxShutdownDelay:
-		errs = append(errs, fmt.Errorf("SHUTDOWN_DELAY must be between 0s and %s", MaxShutdownDelay))
-	}
-	c.ShutdownDelay = delay
 
 	errs = append(errs, loadAuth(&c, getenv, get)...)
 	return c, errors.Join(errs...)

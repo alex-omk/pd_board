@@ -27,6 +27,14 @@ Columns: Urgency, Title, Created, Assigned to. Urgency, Created and Assigned to 
 sortable (click the header; `?sort=urgency|created|assignee&dir=asc|desc`, kept across
 tabs and auto-refresh). Default: newest first.
 
+**Assigned to filter** (the funnel next to the "Assigned to" header). Ticks narrow the
+table to incidents assigned to the ticked people: **Me** (the credential's PagerDuty user;
+not shown for an account-level API key), **Unassigned**, and everyone assigned to the
+shown teams' incidents (searchable), each with their number of incidents in the open tab.
+Like the team list, every tick applies at once and the list stays open; **Clear** shows
+everyone again. Tab counters, the table and pages follow the filter; the funnel shows how
+many entries are ticked. The choice is saved in the user's profile.
+
 The **Refresh** button in the header fetches from PagerDuty immediately (clicks within
 3s of the last fetch reuse it, so spamming it costs one API call).
 
@@ -37,9 +45,8 @@ Under each title there are row actions:
   PagerDuty right away. Errors from PagerDuty are shown in a toast. Before acknowledging,
   the board reads the incident's current status: PagerDuty reopens a resolved incident
   that is set to acknowledged, so an incident resolved since the last poll is left alone
-  ("Incident is already resolved"). Needs a key with
-  write access. With a **user API token** the ack is made as that user; with an
-  account-level key PagerDuty also requires `PD_FROM_EMAIL`.
+  ("Incident is already resolved"). Needs a credential with write access: a **user API
+  token** or **Sign in with PagerDuty** (the ack is made as that user).
 - **Resolve** (every open incident) — `PUT /incidents/{id}` with `status=resolved`, after
   reading the current status (an incident already resolved in PagerDuty is not touched).
   The row fades out and tab counters go down without a page reload; errors are shown
@@ -58,13 +65,12 @@ Under each title there are row actions:
   tab edits the group's pattern and name (same form, **Save**); **×** deletes the group.
 
 **Groups are personal.** Every user has their own groups, their own Tabs | Rows
-choice, time zone, rows per page and on-call schedule; nobody sees or changes anyone else's, and a new user starts with none. They are
+choice, time zone, rows per page, on-call schedule, teams and "Assigned to" filter; nobody sees or changes anyone else's, and a new user starts with none. They are
 stored per user in SQLite (`DB_FILE`, `/data/pdboard.db` in the image, on the
 `pdboard-data` volume). A user is identified per sign-in method: `local:<username>`,
 `oidc:<sub>` or `pagerduty:<PagerDuty user ID>`, so the same person signing in with
 Authentik and with PagerDuty has two separate profiles. The database holds no
-PagerDuty keys or tokens. Old `groups.json` / `filters.json` files next to it are deleted
-on start.
+PagerDuty keys or tokens.
 
 **Groups: Tabs | Rows** (switch above the table, saved in the user's profile and kept
 in the URL as `?groups=rows`):
@@ -167,7 +173,7 @@ are asked for a PagerDuty REST API key right after signing in (`/pd-key`). The b
 it with one read from PagerDuty and keeps it the same way as the OAuth tokens: in memory
 only, tied to the session, never on disk or in the browser. Sign out forgets it; after a
 restart the session stays but the key is asked for again. A personal user API token makes
-Acknowledge/Resolve appear as that user; an account-level key needs `PD_FROM_EMAIL`.
+Acknowledge/Resolve appear as that user; an account-level key only reads.
 
 Each PagerDuty credential (OAuth token or API key) gets its own board in memory: its own
 poller, incident details cache and Acknowledge/Resolve, so nobody's actions or view go
@@ -211,12 +217,8 @@ cd src && set -a && source ../.env && set +a && go run ./cmd/pdboard
 
 | Env | Default | |
 |---|---|---|
-| `PD_API_KEY` | — | **not used**: entered in the browser after sign-in, kept in memory (a set value is ignored with a warning) |
-| `PD_FROM_EMAIL` | — | only for an account-level key: email of the user to acknowledge as |
-| `PD_TEAM_IDS` | — | **not used**: each user picks teams on the board (a set value is ignored with a warning) |
 | `PD_API_URL` | `https://api.pagerduty.com` | `https://api.eu.pagerduty.com` for EU |
 | `PD_POLL_INTERVAL` | `30s` | min `5s` |
-| `BOARD_TIMEZONE` | — | **not used**: each user picks a time zone in the header (a set value is ignored with a warning) |
 | `DB_FILE` | `/data/pdboard.db` in Docker, empty locally | SQLite with per-user settings; empty = in memory only |
 | `BOARD_PORT` | `8080` | board port: the board, `/livez`, `/readyz` (compose publishes the same port on the host) |
 | `METRICS_PORT` | `9090` | Prometheus `/metrics` port, separate from the board |
@@ -229,7 +231,6 @@ cd src && set -a && source ../.env && set +a && go run ./cmd/pdboard
 | `PD_OAUTH_CLIENT_ID`, `PD_OAUTH_CLIENT_SECRET` | — | "Sign in with PagerDuty" (Scoped OAuth app); callback is `BOARD_URL/auth/pagerduty/callback` |
 | `PD_OAUTH_URL` | `https://identity.pagerduty.com` | PagerDuty OAuth server |
 | `SESSION_TTL` | `12h` | how long a sign-in lasts, min `5m` |
-| `SHUTDOWN_DELAY` | `0s` | after SIGTERM, how long `/readyz` reports 503 before the server stops (e.g. `5s` in Kubernetes) |
 | `SESSION_SECRET` | generated into `session.key` next to `DB_FILE` | at least 32 characters |
 
 ## Layout
@@ -271,12 +272,12 @@ Without compose: `docker build -f docker/Dockerfile -t pdboard:local src`.
 
 | Path | Means | Fails when |
 |---|---|---|
-| `/livez` (also `/healthz`) | the process serves HTTP | never while it can answer; use for `livenessProbe` |
+| `/livez` | the process serves HTTP | never while it can answer; use for `livenessProbe` |
 | `/readyz` | the pod can take traffic | the SQLite database doesn't answer, or shutdown has started; use for `readinessProbe` |
 
 PagerDuty is not part of readiness on purpose: every user brings their own credential,
 and an outage there isn't fixed by moving traffic. On SIGTERM `/readyz` turns 503 at once,
-the server waits `SHUTDOWN_DELAY`, then lets open requests finish (up to 10 s) and exits.
+open requests finish (up to 10 s) and the process exits.
 
 **Metrics**: Prometheus text format on `METRICS_PORT` (default 9090) at `/metrics`, a
 separate port that isn't routed through the board or an Ingress. Labels never contain user
@@ -304,8 +305,6 @@ containers:
     ports:
       - { name: http, containerPort: 8080 }
       - { name: metrics, containerPort: 9090 }
-    env:
-      - { name: SHUTDOWN_DELAY, value: "5s" }
     envFrom:
       - secretRef: { name: pdboard }     # BOARD_*, OIDC_*, PD_OAUTH_*, SESSION_SECRET
     livenessProbe:
@@ -335,7 +334,7 @@ terminationGracePeriodSeconds: 30
 - **Known vulnerabilities**: `govulncheck` on the code and its dependencies.
 - **Docker image** (after both jobs above pass): builds `docker/Dockerfile` with layer
   caching, starts it read-only with a volume on `/data` and a local sign-in, and checks
-  `/healthz`, `/login` and the redirect to the login page. On pull requests it stops here.
+  `/livez`, `/readyz`, `/metrics`, `/login` and the redirect to the login page. On pull requests it stops here.
 - **Publish**: on pushes to `main` and `v*` tags the image is pushed to GitHub Container
   Registry as `ghcr.io/alex-omk/pd_board`, for `linux/amd64` and `linux/arm64`. Nothing has
   to be created by hand: the workflow logs in with the built-in `GITHUB_TOKEN`

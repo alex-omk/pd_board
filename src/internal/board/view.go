@@ -94,6 +94,7 @@ type headerView struct {
 	URL          string // empty for non-sortable columns
 	Indicator    string
 	AriaSort     string
+	Filter       bool // the "Assigned to" funnel
 }
 
 type assigneeView struct {
@@ -185,9 +186,11 @@ type pageData struct {
 	PageLinks             []pageLink
 	SizeOptions           []sizeOption
 
-	OnCall     *onCallView     // sidebar (tests; the page loads it from OnCallURL)
-	OnCallURL  string          // GET /oncall for this page; empty = no sidebar
+	OnCall     *onCallView     // sidebar, inline when its data is cached
+	OnCallURL  string          // else: GET /oncall loads it after the page
 	TeamPicker *teamPickerView // header team list; nil = no picker
+
+	Assignee *assigneeFilterView // the "Assigned to" filter
 }
 
 func pageURL(tab, sort, dir, mode string) string {
@@ -227,7 +230,7 @@ func parseSort(q url.Values) (string, string) {
 	return key, dir
 }
 
-func buildPage(snap Snapshot, gl []groups.Group, q url.Values, interval time.Duration, loc *time.Location, now time.Time) pageData {
+func buildPage(snap Snapshot, gl []groups.Group, q url.Values, af assigneeFilter, interval time.Duration, loc *time.Location, now time.Time) pageData {
 	mode := parseMode(q)
 	tabGroups := gl // groups that get their own tab
 	if mode == modeRows {
@@ -281,12 +284,17 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, interval time.Dur
 	}
 	in := func(t tabDef, inc pagerduty.Incident) bool { return tabOf(inc) == t.group && t.pred(inc) }
 
+	// The "Assigned to" filter: its list counts the open tab without it;
+	// tabs, rows and pages show only what it leaves.
+	d.Assignee = af.view(snap.Incidents, func(inc pagerduty.Incident) bool { return in(active, inc) })
+	incidents := af.apply(snap.Incidents)
+
 	for _, t := range all {
 		tv := tabView{Key: t.key, Label: t.label, URL: urlFor(t.key, sortKey, dir), Active: t.key == active.key}
 		if t.def != nil {
 			tv.GroupID, tv.Pattern = t.def.ID, t.def.Pattern
 		}
-		for _, inc := range snap.Incidents {
+		for _, inc := range incidents {
 			if in(t, inc) {
 				tv.Count++
 			}
@@ -317,9 +325,10 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, interval time.Dur
 		header("Created", "col-created", sortCreated),
 		header("Assigned to", "col-assignee", sortAssignee),
 	}
+	d.Headers[3].Filter = true
 
 	var rows []pagerduty.Incident
-	for _, inc := range snap.Incidents {
+	for _, inc := range incidents {
 		if in(active, inc) {
 			rows = append(rows, inc)
 		}

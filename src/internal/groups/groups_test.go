@@ -59,39 +59,6 @@ func TestCompile(t *testing.T) {
 	}
 }
 
-func TestStore(t *testing.T) {
-	s := NewStore()
-	a, err := s.Add("Disk usage", "Disk usage *")
-	if err != nil || !ValidID(a.ID) {
-		t.Fatalf("Add = %+v, %v", a, err)
-	}
-	b, _ := s.Add("Certs", "Certificate *")
-	if _, err := s.Add("", "x*"); err == nil {
-		t.Error("empty name must fail")
-	}
-	if _, err := s.Add("All", "*"); err == nil {
-		t.Error("too broad pattern must fail")
-	}
-	all, _ := s.All()
-	if len(all) != 2 || all[0].ID != a.ID || all[1].ID != b.ID || !all[0].Matches("disk usage 85%") {
-		t.Fatalf("all = %+v", all)
-	}
-
-	g, err := s.Update(a.ID, " Cloud ", "*aws*|*gcp*")
-	if err != nil || g.Name != "Cloud" || g.Pattern != "*aws*|*gcp*" || !g.Matches("AWS RDS down") {
-		t.Fatalf("Update = %+v, %v", g, err)
-	}
-	if _, err := s.Update("deadbeef", "x", "x*"); err != ErrNotFound {
-		t.Errorf("unknown id: %v", err)
-	}
-	if err := s.Remove(a.ID); err != nil {
-		t.Fatal(err)
-	}
-	if all, _ := s.All(); len(all) != 1 || all[0].ID != b.ID {
-		t.Fatalf("after remove = %+v", all)
-	}
-}
-
 func TestRestore(t *testing.T) {
 	g, err := Restore("0a1b2c3d", "Cloud", "*aws*|*gcp*", time.Unix(0, 0))
 	if err != nil || !g.Matches("gcp node down") {

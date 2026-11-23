@@ -23,54 +23,35 @@ const teamsTTL = 10 * time.Minute
 // TeamFetcher lists teams (the PagerDuty client).
 type TeamFetcher interface {
 	ListTeams(ctx context.Context) ([]pagerduty.Team, error)
-	MyTeams(ctx context.Context) ([]pagerduty.Team, error)
+	Me(ctx context.Context) (pagerduty.Me, error)
 }
 
-type cachedTeams struct {
-	at  time.Time
-	v   []pagerduty.Team
-	err error
-}
-
-// TeamsCache caches the teams a credential sees and its user's own teams.
+// TeamsCache caches the teams a credential sees and the user it belongs to
+// (with their own teams); cached answers are served at once and refreshed
+// in the background.
 type TeamsCache struct {
 	f   TeamFetcher
-	now func() time.Time
-
-	mu        sync.Mutex
-	all, mine cachedTeams
+	all *swr[[]pagerduty.Team]
+	me  *swr[pagerduty.Me]
 }
 
-func NewTeamsCache(f TeamFetcher) *TeamsCache { return &TeamsCache{f: f, now: time.Now} }
-
-func (c *TeamsCache) load(ctx context.Context, slot *cachedTeams, fetch func(context.Context) ([]pagerduty.Team, error)) ([]pagerduty.Team, error) {
-	c.mu.Lock()
-	s := *slot
-	c.mu.Unlock()
-	ttl := teamsTTL
-	if s.err != nil {
-		ttl = onCallErrorTTL
-	}
-	if !s.at.IsZero() && c.now().Sub(s.at) < ttl {
-		return s.v, s.err
-	}
-	v, err := fetch(ctx)
-	if !interrupted(err) {
-		c.mu.Lock()
-		*slot = cachedTeams{at: c.now(), v: v, err: err}
-		c.mu.Unlock()
-	}
-	return v, err
+func NewTeamsCache(f TeamFetcher) *TeamsCache {
+	return &TeamsCache{f: f, all: newSWR[[]pagerduty.Team](teamsTTL, onCallErrorTTL), me: newSWR[pagerduty.Me](teamsTTL, onCallErrorTTL)}
 }
 
 // All is every team the credential can see.
 func (c *TeamsCache) All(ctx context.Context) ([]pagerduty.Team, error) {
-	return c.load(ctx, &c.all, c.f.ListTeams)
+	return c.all.get(ctx, "", false, c.f.ListTeams)
 }
 
 // Mine is the user's own teams; none for account-level API keys.
 func (c *TeamsCache) Mine(ctx context.Context) []pagerduty.Team {
-	v, _ := c.load(ctx, &c.mine, c.f.MyTeams)
+	return c.Me(ctx).Teams
+}
+
+// Me is the PagerDuty user of the credential; empty for account-level keys.
+func (c *TeamsCache) Me(ctx context.Context) pagerduty.Me {
+	v, _ := c.me.get(ctx, "", false, c.f.Me)
 	return v
 }
 
@@ -192,6 +173,16 @@ func (s *Server) teamPicker(ctx context.Context, sel teamSelection) *teamPickerV
 			Selected: sel.IDs != nil && slices.Contains(sel.IDs, t.ID)})
 	}
 	return view
+}
+
+// meID is the PagerDuty user ID of the credential, "" for account-level keys.
+func (s *Server) meID(ctx context.Context) string {
+	if s.Teams == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onCallTimeout)
+	defer cancel()
+	return s.Teams.Me(ctx).ID
 }
 
 // forTeams keeps the incidents of the selected teams (all when ids is nil).

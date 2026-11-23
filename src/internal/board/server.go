@@ -76,6 +76,8 @@ type Settings interface {
 	SetOnCallSchedule(id string) error
 	Teams() (string, error) // "" (own teams, else all), "all", "mine" or "T1,T2"
 	SetTeams(v string) error
+	Assignees() (string, error) // "Assigned to" filter (see assignees.go), "" = everyone
+	SetAssignees(v string) error
 }
 
 type Deps struct {
@@ -120,20 +122,11 @@ func NewServer(d Deps) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	static, err := fs.Sub(webFS, "web/static")
-	if err != nil {
-		return nil, err
-	}
-
 	s := &Server{Deps: d, tmpl: tmpl, now: time.Now}
 	mux := http.NewServeMux()
 	for _, rt := range routes {
 		mux.HandleFunc(rt.pattern, rt.handler(s))
 	}
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte("ok\n"))
-	})
 	// Rejects cross-site POSTs (CSRF) based on Sec-Fetch-Site / Origin.
 	s.handler = http.NewCrossOriginProtection().Handler(mux)
 	return s, nil
@@ -166,6 +159,7 @@ var routes = []struct {
 	{"POST /groups/{id}/delete", func(s *Server) http.HandlerFunc { return s.handleGroupDelete }},
 	{"POST /settings/timezone", func(s *Server) http.HandlerFunc { return s.handleTimeZone }},
 	{"POST /settings/teams", func(s *Server) http.HandlerFunc { return s.handleTeams }},
+	{"POST /settings/assignees", func(s *Server) http.HandlerFunc { return s.handleAssignees }},
 	{"GET /oncall", func(s *Server) http.HandlerFunc { return s.handleOnCall }},
 }
 
@@ -246,10 +240,17 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	wg.Go(func() { picker = s.teamPicker(r.Context(), sel) })
 	s.Snapshots.Want(r.Context(), s.userKey(r), sel.IDs)
 	wg.Wait()
-	data := buildPage(forTeams(s.Snapshots.Snapshot(), sel.IDs), gl, q, s.Snapshots.Interval(), loc, s.now())
+	af := s.loadAssigneeFilter(st)
+	af.me = s.meID(r.Context()) // cached by the team lookups above
+	data := buildPage(forTeams(s.Snapshots.Snapshot(), sel.IDs), gl, q, af, s.Snapshots.Interval(), loc, s.now())
 	data.TeamPicker = picker
 	data.TZAuto = auto
-	if s.OnCall != nil {
+	// The sidebar comes inline when everything it needs is cached (so the
+	// 30 s auto-refresh and tab changes don't make it blink); only the very
+	// first time is it loaded separately after the page.
+	if v, ok := s.buildOnCall(r.Context(), st, q, data.Self, loc, s.now(), sel.IDs, true); ok {
+		data.OnCall = v
+	} else if s.OnCall != nil {
 		oq := url.Values{"base": {data.Self}}
 		for _, k := range []string{"cal", "sched"} {
 			if v := q.Get(k); v != "" {
@@ -273,7 +274,7 @@ func (s *Server) handleOnCall(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	loc, _ := s.location(r, st)
 	sel, _ := s.teamSelection(r.Context(), st)
-	v := s.buildOnCall(r.Context(), st, q, safeBack(q.Get("base")), loc, s.now(), sel.IDs)
+	v, _ := s.buildOnCall(r.Context(), st, q, safeBack(q.Get("base")), loc, s.now(), sel.IDs, false)
 	if v == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return

@@ -162,8 +162,8 @@ func TestSetIncidentStatus(t *testing.T) {
 		if r.Method != http.MethodPut || r.URL.Path != "/incidents/Q1" {
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		}
-		if got := r.Header.Get("From"); got != "bot@example.com" {
-			t.Errorf("From = %q", got)
+		if _, ok := r.Header["From"]; ok {
+			t.Errorf("an API key sends no From, got %q", r.Header.Get("From"))
 		}
 		var body struct {
 			Incident struct{ Type, Status string } `json:"incident"`
@@ -175,23 +175,9 @@ func TestSetIncidentStatus(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	inc, err := NewClient(srv.URL, "k", srv.Client()).SetIncidentStatus(t.Context(), "Q1", StatusAcknowledged, "bot@example.com")
+	inc, err := NewClient(srv.URL, "k", srv.Client()).SetIncidentStatus(t.Context(), "Q1", StatusAcknowledged)
 	if err != nil || inc.Status != StatusAcknowledged || inc.IncidentNumber != 7 {
 		t.Fatalf("inc = %+v, err = %v", inc, err)
-	}
-}
-
-func TestAcknowledgeWithUserTokenSendsNoFrom(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := r.Header["From"]; ok {
-			t.Errorf("From header must not be sent when no email is configured, got %q", r.Header.Get("From"))
-		}
-		w.Write([]byte(`{"incident":{"id":"Q1","status":"acknowledged"}}`))
-	}))
-	defer srv.Close()
-
-	if _, err := NewClient(srv.URL, "user-token", srv.Client()).SetIncidentStatus(t.Context(), "Q1", StatusAcknowledged, ""); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -205,18 +191,18 @@ func TestUserClient(t *testing.T) {
 	defer srv.Close()
 
 	u := NewUserClient(srv.URL, "user-at", "olena@example.com", srv.Client())
-	if _, err := u.SetIncidentStatus(t.Context(), "Q1", StatusAcknowledged, "bot@example.com"); err != nil {
+	if _, err := u.SetIncidentStatus(t.Context(), "Q1", StatusAcknowledged); err != nil {
 		t.Fatal(err)
 	}
 	if err := u.CheckAccess(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	k := NewClient(srv.URL, "api-key", srv.Client())
-	if _, err := k.SetIncidentStatus(t.Context(), "Q1", StatusResolved, "bot@example.com"); err != nil {
+	if _, err := k.SetIncidentStatus(t.Context(), "Q1", StatusResolved); err != nil {
 		t.Fatal(err)
 	}
 	wantAuth := []string{"Bearer user-at", "Bearer user-at", "Token token=api-key"}
-	wantFrom := []string{"olena@example.com", "", "bot@example.com"}
+	wantFrom := []string{"olena@example.com", "", ""}
 	if !slices.Equal(auth, wantAuth) || !slices.Equal(from, wantFrom) {
 		t.Errorf("auth = %q, from = %q", auth, from)
 	}
@@ -301,8 +287,8 @@ func TestTeams(t *testing.T) {
 	if teams, err := c.ListTeams(t.Context()); err != nil || len(teams) != 2 || teams[1].Name != "Payments" {
 		t.Fatalf("teams = %+v, %v", teams, err)
 	}
-	if mine, err := c.MyTeams(t.Context()); err != nil || len(mine) != 1 || mine[0].ID != "T1" {
-		t.Fatalf("mine = %+v, %v", mine, err)
+	if me, err := c.Me(t.Context()); err != nil || me.ID != "U1" || len(me.Teams) != 1 || me.Teams[0].ID != "T1" {
+		t.Fatalf("me = %+v, %v", me, err)
 	}
 }
 

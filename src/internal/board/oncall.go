@@ -47,63 +47,32 @@ type onCallSource struct {
 	Policy            bool
 }
 
-type cachedSources struct {
-	at  time.Time
-	v   []onCallSource
-	err error
-}
-
-type cachedOnCalls struct {
-	at  time.Time
-	v   []pagerduty.OnCall
-	err error
-}
-
-// OnCallCache caches on-call sources and ranges for one credential.
+// OnCallCache caches on-call sources and ranges for one credential; cached
+// answers are served at once and refreshed in the background (see swr).
 type OnCallCache struct {
-	f   OnCallFetcher
-	log *slog.Logger
-	now func() time.Time
-
-	mu      sync.Mutex
-	sources map[string]cachedSources // by team set
-	oncalls map[string]cachedOnCalls
+	f       OnCallFetcher
+	log     *slog.Logger
+	sources *swr[[]onCallSource]     // by team set
+	oncalls *swr[[]pagerduty.OnCall] // by source and range
 }
 
 func NewOnCallCache(f OnCallFetcher, log *slog.Logger) *OnCallCache {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &OnCallCache{f: f, log: log, now: time.Now, sources: map[string]cachedSources{}, oncalls: map[string]cachedOnCalls{}}
-}
-
-func fresh(at time.Time, err error, now time.Time) bool {
-	ttl := onCallTTL
-	if err != nil {
-		ttl = onCallErrorTTL
-	}
-	return !at.IsZero() && now.Sub(at) < ttl
+	return &OnCallCache{f: f, log: log,
+		sources: newSWR[[]onCallSource](onCallTTL, onCallErrorTTL),
+		oncalls: newSWR[[]pagerduty.OnCall](onCallTTL, onCallErrorTTL)}
 }
 
 // Sources lists what the sidebar can show for the teams (nil = all),
-// schedules first.
-func (c *OnCallCache) Sources(ctx context.Context, teamIDs []string) ([]onCallSource, error) {
+// schedules first. cachedOnly: errNotCached instead of asking PagerDuty.
+func (c *OnCallCache) Sources(ctx context.Context, teamIDs []string, cachedOnly bool) ([]onCallSource, error) {
 	ids := slices.Clone(teamIDs)
 	slices.Sort(ids)
-	key := strings.Join(ids, ",")
-	c.mu.Lock()
-	s := c.sources[key]
-	c.mu.Unlock()
-	if fresh(s.at, s.err, c.now()) {
-		return s.v, s.err
-	}
-	v, err := c.findSources(ctx, teamIDs)
-	if !interrupted(err) {
-		c.mu.Lock()
-		c.sources[key] = cachedSources{at: c.now(), v: v, err: err}
-		c.mu.Unlock()
-	}
-	return v, err
+	return c.sources.get(ctx, strings.Join(ids, ","), cachedOnly, func(ctx context.Context) ([]onCallSource, error) {
+		return c.findSources(ctx, teamIDs)
+	})
 }
 
 // findSources looks for the team's on-call:
@@ -113,7 +82,7 @@ func (c *OnCallCache) Sources(ctx context.Context, teamIDs []string) ([]onCallSo
 //     (schedules rarely name their team, so the team filter alone finds none);
 //  3. no schedules at all: the escalation policies themselves.
 //
-// Without PD_TEAM_IDS: every schedule, else every escalation policy.
+// For All teams (no team IDs): every schedule, else every escalation policy.
 func (c *OnCallCache) findSources(ctx context.Context, teamIDs []string) ([]onCallSource, error) {
 	var schedules, policies []onCallSource
 	seen := map[string]bool{}
@@ -179,40 +148,18 @@ func (c *OnCallCache) findSources(ctx context.Context, teamIDs []string) ([]onCa
 	return nil, tagErr
 }
 
-func (c *OnCallCache) OnCalls(ctx context.Context, src onCallSource, since, until time.Time) ([]pagerduty.OnCall, error) {
-	key := strconv.FormatBool(src.Policy) + "|" + src.ID + "|" + strconv.FormatInt(since.Unix(), 10) + "|" + strconv.FormatInt(until.Unix(), 10)
-	now := c.now()
-	c.mu.Lock()
-	o := c.oncalls[key]
-	c.mu.Unlock()
-	if fresh(o.at, o.err, now) {
-		return o.v, o.err
-	}
-	var v []pagerduty.OnCall
-	var err error
-	if src.Policy {
-		v, err = c.f.ListOnCalls(ctx, nil, []string{src.ID}, since, until)
-	} else {
-		v, err = c.f.ListOnCalls(ctx, []string{src.ID}, nil, since, until)
-	}
-	if interrupted(err) {
-		return v, err
-	}
-	c.mu.Lock()
-	for k, e := range c.oncalls { // forget old ranges
-		if now.Sub(e.at) > 10*onCallTTL {
-			delete(c.oncalls, k)
+// OnCalls returns the on-calls of a source for a named range ("now" or a
+// month); span gives the range at fetch time, so "now" keeps one cache entry
+// that moves forward on each refresh.
+func (c *OnCallCache) OnCalls(ctx context.Context, src onCallSource, rangeKey string, cachedOnly bool, span func() (time.Time, time.Time)) ([]pagerduty.OnCall, error) {
+	key := strconv.FormatBool(src.Policy) + "|" + src.ID + "|" + rangeKey
+	return c.oncalls.get(ctx, key, cachedOnly, func(ctx context.Context) ([]pagerduty.OnCall, error) {
+		since, until := span()
+		if src.Policy {
+			return c.f.ListOnCalls(ctx, nil, []string{src.ID}, since, until)
 		}
-	}
-	c.oncalls[key] = cachedOnCalls{at: now, v: v, err: err}
-	c.mu.Unlock()
-	return v, err
-}
-
-// interrupted errors say nothing about PagerDuty (we gave up waiting), so
-// they aren't cached: the next page load asks again.
-func interrupted(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+		return c.f.ListOnCalls(ctx, []string{src.ID}, nil, since, until)
+	})
 }
 
 // --- view ---
@@ -338,9 +285,11 @@ func onCallError(err error) string {
 
 // buildOnCall assembles the sidebar for the selected schedule and month.
 // base is the current page URL; schedule and month links add sched= / cal=.
-func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]string, base string, loc *time.Location, now time.Time, teamIDs []string) *onCallView {
+// With cachedOnly it returns nil, false if any part isn't cached yet (the
+// page then loads the sidebar separately); nothing is asked of PagerDuty.
+func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]string, base string, loc *time.Location, now time.Time, teamIDs []string, cachedOnly bool) (*onCallView, bool) {
 	if s.OnCall == nil {
-		return nil
+		return nil, false
 	}
 	// Not tied to the browser request: if the user reloads or navigates away
 	// mid-fetch, the answer still lands in the cache for the next page load.
@@ -354,15 +303,18 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 		return ""
 	}
 
-	schedules, err := s.OnCall.Sources(ctx, teamIDs)
+	schedules, err := s.OnCall.Sources(ctx, teamIDs, cachedOnly)
+	if errors.Is(err, errNotCached) {
+		return nil, false
+	}
 	if err != nil {
 		s.Log.Warn("load on-call schedules", "err", err)
 		v.Error = onCallError(err)
-		return v
+		return v, true
 	}
 	if len(schedules) == 0 {
 		v.Error = "No on-call schedules or escalation policies found for the selected teams."
-		return v
+		return v, true
 	}
 	want, _ := st.OnCallSchedule()
 	sel := schedules[0]
@@ -395,20 +347,28 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 
 	// Now/next (a window from the current cache bucket) and the month are
 	// independent: fetch both at once.
-	from := now.Truncate(onCallTTL)
 	var upcoming, month []pagerduty.OnCall
 	var monthErr error
 	inRange := !first.After(now.Add(onCallAhead))
 	var wg sync.WaitGroup
 	if inRange {
-		wg.Go(func() { month, monthErr = s.OnCall.OnCalls(ctx, sel, first, next) })
+		wg.Go(func() {
+			month, monthErr = s.OnCall.OnCalls(ctx, sel, first.Format("2006-01")+"@"+loc.String(), cachedOnly,
+				func() (time.Time, time.Time) { return first, next })
+		})
 	}
-	upcoming, err = s.OnCall.OnCalls(ctx, sel, from, from.Add(nextWindow))
+	upcoming, err = s.OnCall.OnCalls(ctx, sel, "now", cachedOnly, func() (time.Time, time.Time) {
+		t := s.now()
+		return t, t.Add(nextWindow)
+	})
 	wg.Wait()
+	if errors.Is(err, errNotCached) || errors.Is(monthErr, errNotCached) {
+		return nil, false
+	}
 	if err != nil {
 		s.Log.Warn("load on-calls", "source", sel.ID, "err", err)
 		v.Error = onCallError(err)
-		return v
+		return v, true
 	}
 	seen := map[string]bool{}
 	for _, o := range upcoming {
@@ -442,12 +402,12 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 	// Calendar: the month's shifts, lowest level only.
 	if !inRange {
 		v.Error = "PagerDuty shows on-call up to 90 days ahead."
-		return v
+		return v, true
 	}
 	if monthErr != nil {
 		s.Log.Warn("load on-call month", "source", sel.ID, "err", monthErr)
 		v.Error = onCallError(monthErr)
-		return v
+		return v, true
 	}
 	month = lowestLevel(month)
 	legend := map[string]bool{}
@@ -496,7 +456,7 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 		}
 		v.Weeks = append(v.Weeks, week)
 	}
-	return v
+	return v, true
 }
 
 func cmpOr(a, b string) string {

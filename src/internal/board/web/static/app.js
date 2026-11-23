@@ -38,11 +38,22 @@
     }
   }
 
+  // Where the current mouse press began. Selecting text in a field and
+  // letting go outside it makes the browser send the click to an element
+  // outside: such a click must not close a popup or open an incident.
+  let pressTarget = null;
+  document.addEventListener("pointerdown", (e) => (pressTarget = e.target), true);
+  document.addEventListener("keydown", () => (pressTarget = null), true);
+  // The click both began and ended outside el.
+  const outside = (e, el) => !el.contains(e.target) && !(pressTarget && el.contains(pressTarget));
+
   // The whole table row opens the incident modal. Links, buttons and forms
   // inside the row keep their own behaviour; selecting text doesn't open it.
+  const controls = "a, button, form, input, select, textarea, label";
   const rowFrom = (e) => {
     const tr = e.target.closest("tr[data-incident]");
-    if (!tr || e.target.closest("a, button, form, input, select, textarea, label")) return null;
+    if (!tr || e.target.closest(controls)) return null;
+    if (pressTarget && (!tr.contains(pressTarget) || pressTarget.closest(controls))) return null;
     return tr;
   };
   const openInPagerDuty = (tr) => {
@@ -498,7 +509,7 @@
       openGroupPop(editBtn, place, { groupID: editBtn.dataset.id });
       return;
     }
-    if (groupPop && !groupPop.contains(e.target)) closeGroupPop();
+    if (groupPop && outside(e, groupPop)) closeGroupPop();
   });
 
   document.addEventListener("keydown", (e) => {
@@ -529,7 +540,7 @@
 
   // Click on the backdrop closes the modal.
   dialog.addEventListener("click", (e) => {
-    if (e.target === dialog) dialog.close();
+    if (e.target === dialog && (!pressTarget || pressTarget === dialog)) dialog.close();
   });
 
   dialog.addEventListener("close", () => {
@@ -605,7 +616,7 @@
     if (!teamPop) return;
     const quick = e.target.closest(".team-quick");
     if (quick) return saveTeams(quick.dataset.value, false);
-    if (!e.target.closest(".team-pop")) closeTeams();
+    if (outside(e, teamPop)) closeTeams();
   });
 
   document.addEventListener("keydown", (e) => {
@@ -621,6 +632,104 @@
     if (search !== null && teamBtn) {
       sessionStorage.removeItem(reopenKey);
       openTeams(search);
+    }
+  } catch {}
+
+  // "Assigned to" filter (the funnel in the column header). Like the team
+  // list, every tick applies at once: the page reloads and the list opens
+  // again. The choice is saved in the user's profile.
+  const afBtn = document.querySelector(".af-btn");
+  let afPop = null;
+  const afReopenKey = "pdboard.assigneePop";
+
+  async function saveAssignees(checks, reopen) {
+    const form = new URLSearchParams();
+    for (const c of checks) {
+      form.append("id", c.value);
+      form.append("name", c.dataset.name || "");
+    }
+    try {
+      await postJSON("/settings/assignees", form);
+      if (reopen) {
+        try {
+          sessionStorage.setItem(afReopenKey, afPop.querySelector(".af-input").value);
+        } catch {}
+      }
+      const u = new URL(location.href);
+      u.searchParams.delete("page"); // the filtered list starts at page 1
+      location.href = u.pathname + u.search;
+    } catch (ex) {
+      const err = afPop?.querySelector(".af-error");
+      if (err) {
+        err.textContent = ex.message || String(ex);
+        err.hidden = false;
+      }
+    }
+  }
+
+  function closeAssignees() {
+    if (!afPop) return;
+    afPop.remove();
+    afPop = null;
+    afBtn.classList.remove("open");
+    afBtn.setAttribute("aria-expanded", "false");
+    if (refreshDue && !dialog.open && !groupPop && !selectedRows().length) location.reload();
+  }
+
+  // The list hangs under the funnel, right-aligned with it. It lives in
+  // <body> because the table clips whatever sticks out of it.
+  function placeAssignees() {
+    const r = afBtn.getBoundingClientRect();
+    afPop.style.top = r.bottom + scrollY + 6 + "px";
+    afPop.style.left = Math.max(8, r.right + scrollX - afPop.offsetWidth) + "px";
+  }
+
+  function openAssignees(search) {
+    afPop = document.getElementById("assignee-pop-tpl").content.firstElementChild.cloneNode(true);
+    document.body.append(afPop);
+    placeAssignees();
+    afBtn.classList.add("open");
+    afBtn.setAttribute("aria-expanded", "true");
+    const input = afPop.querySelector(".af-input");
+    const filter = () => {
+      const q = input.value.trim().toLowerCase();
+      for (const item of afPop.querySelectorAll(".team-item")) item.hidden = q !== "" && !item.dataset.name.toLowerCase().includes(q);
+    };
+    input.addEventListener("input", filter);
+    input.value = search || "";
+    filter();
+    afPop.addEventListener("change", (e) => {
+      if (e.target.matches(".af-check")) saveAssignees(afPop.querySelectorAll(".af-check:checked"), true);
+    });
+    afPop.querySelector(".af-clear")?.addEventListener("click", () => saveAssignees([], false));
+    input.focus();
+  }
+
+  afBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (afPop) closeAssignees();
+    else openAssignees("");
+  });
+
+  document.addEventListener("click", (e) => {
+    if (afPop && outside(e, afPop)) closeAssignees();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && afPop) {
+      closeAssignees();
+      afBtn.focus();
+    }
+  });
+
+  window.addEventListener("resize", () => afPop && placeAssignees());
+
+  // Reopen the list after a tick reloaded the page.
+  try {
+    const search = sessionStorage.getItem(afReopenKey);
+    if (search !== null && afBtn) {
+      sessionStorage.removeItem(afReopenKey);
+      openAssignees(search);
     }
   } catch {}
 
@@ -748,7 +857,7 @@
     if (!tzPop) return;
     const opt = e.target.closest(".tz-opt");
     if (!opt) {
-      if (!e.target.closest(".tz-pop")) closeTZ();
+      if (outside(e, tzPop)) closeTZ();
       return;
     }
     const err = tzPop.querySelector(".tz-error");
@@ -769,10 +878,10 @@
     }
   });
 
-  // Auto-refresh waits while the modal, the Group or time zone popup is open
-  // or incidents are selected.
+  // Auto-refresh waits while the modal or a popup is open or incidents are
+  // selected.
   setTimeout(() => {
-    if (dialog.open || groupPop || tzPop || teamPop || selectedRows().length) refreshDue = true;
+    if (dialog.open || groupPop || tzPop || teamPop || afPop || selectedRows().length) refreshDue = true;
     else location.reload();
   }, refreshMs);
 

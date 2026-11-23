@@ -1,6 +1,6 @@
 // Package probes serves the Kubernetes liveness and readiness endpoints.
 //
-// Liveness (/livez, also /healthz) only says the process is serving HTTP:
+// Liveness (/livez) only says the process is serving HTTP:
 // restarting the pod would not fix anything else. Readiness (/readyz) also
 // runs the checks (the SQLite database) and turns 503 as soon as shutdown
 // starts, so the pod is taken out of the Service before it stops listening.

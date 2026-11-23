@@ -91,11 +91,11 @@
   </span>
 </div>
 
-<div class="layout{{if .OnCallURL}} with-side{{end}}">
+<div class="layout{{if or .OnCall .OnCallURL}} with-side{{end}}">
 <main>
 {{if .Loading}}
   <p class="empty">{{if .Err}}No data yet.{{else}}Loading incidents from PagerDuty…{{end}}</p>
-{{else if not .Rows}}
+{{else if and (not .Rows) (not .Assignee.Active)}}
   <p class="empty">No open incidents here.</p>
 {{else}}
   {{if .ActionsEnabled}}
@@ -113,6 +113,7 @@
         {{range .Headers}}
         <th{{if .Class}} class="{{.Class}}"{{end}}{{if .AriaSort}} aria-sort="{{.AriaSort}}"{{end}}>
           {{if .URL}}<a class="sort{{if .Indicator}} sorted{{end}}" href="{{.URL}}">{{.Label}}<span class="sort-ind" aria-hidden="true">{{or .Indicator "↕"}}</span></a>{{else}}{{.Label}}{{end}}
+          {{if .Filter}}{{with $.Assignee}}<button type="button" class="af-btn{{if .Active}} on{{end}}" aria-haspopup="dialog" aria-expanded="false" title="Filter by assignee" aria-label="Filter by assignee{{if .Active}} ({{.Active}} selected){{end}}">{{template "icon-filter"}}{{if .Active}}<span class="af-n">{{.Active}}</span>{{end}}</button>{{end}}{{end}}
         </th>
         {{end}}
       </tr>
@@ -146,9 +147,26 @@
       </tr>
       {{range .Members}}{{template "incident-row" rowCtx . $}}{{end}}
     {{end}}{{else}}{{template "incident-row" rowCtx .Row $}}{{end}}
+    {{else}}
+      <tr class="af-empty"><td colspan="5" class="muted">No incidents here are assigned to the people in the filter.</td></tr>
     {{end}}
     </tbody>
   </table>
+  {{with .Assignee}}
+  <template id="assignee-pop-tpl">
+    <div class="team-pop af-pop" role="dialog" aria-label="Filter by assignee">
+      <label class="tz-search">{{template "icon-search"}}<input type="search" class="af-input" placeholder="Search people" autocomplete="off" spellcheck="false" aria-label="Search people"></label>
+      {{if .HasMe}}<label class="team-opt"><input type="checkbox" class="af-check" value="me"{{if .Me.Selected}} checked{{end}}><span class="team-name">Me</span><span class="muted team-n">{{.Me.Count}}</span></label>{{end}}
+      <label class="team-opt"><input type="checkbox" class="af-check" value="none"{{if .None.Selected}} checked{{end}}><span class="team-name muted">Unassigned</span><span class="muted team-n">{{.None.Count}}</span></label>
+      <div class="tz-hr"></div>
+      <div class="team-list">
+        {{range .People}}<label class="team-opt team-item" data-name="{{.Name}}"><input type="checkbox" class="af-check" value="{{.ID}}" data-name="{{.Name}}"{{if .Selected}} checked{{end}}><span class="team-name">{{.Name}}</span><span class="muted team-n">{{.Count}}</span></label>{{else}}<p class="muted af-none">Nobody is assigned to these incidents.</p>{{end}}
+      </div>
+      {{if .Active}}<div class="tz-hr"></div><button type="button" class="team-opt af-clear">Clear</button>{{end}}
+      <p class="tz-error af-error" role="alert" hidden></p>
+    </div>
+  </template>
+  {{end}}
   {{if .Total}}
   <nav class="pager" aria-label="Pages">
     <span class="muted">{{.From}}–{{.To}} of {{.Total}}</span>
@@ -170,7 +188,7 @@
   {{end}}
 {{end}}
 </main>
-{{if .OnCallURL}}
+{{if .OnCall}}{{template "oncall" .OnCall}}{{else if .OnCallURL}}
 <aside class="side" aria-label="On call" data-side-url="{{.OnCallURL}}">
   <section class="side-card"><h2 class="side-title">{{template "icon-phone"}}On call</h2><p class="side-note">Loading…</p></section>
 </aside>

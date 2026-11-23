@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,7 +59,7 @@ func titles(d pageData) string {
 
 func page(snap Snapshot, query string) pageData {
 	q, _ := url.ParseQuery(query)
-	return buildPage(snap, nil, q, 30*time.Second, time.UTC, now)
+	return buildPage(snap, nil, q, assigneeFilter{}, 30*time.Second, time.UTC, now)
 }
 
 func TestBuildPageTabs(t *testing.T) {
@@ -139,17 +140,57 @@ func TestHumanAge(t *testing.T) {
 	}
 }
 
+// memGroups keeps one user's groups in memory, in creation order.
+type memGroups struct{ items []groups.Group }
+
+func (m *memGroups) All() ([]groups.Group, error) { return slices.Clone(m.items), nil }
+
+func (m *memGroups) Add(name, pattern string) (groups.Group, error) {
+	name, pattern, err := groups.Validate(name, pattern)
+	if err != nil {
+		return groups.Group{}, err
+	}
+	g, err := groups.Restore(groups.NewID(), name, pattern, time.Now().UTC())
+	if err == nil {
+		m.items = append(m.items, g)
+	}
+	return g, err
+}
+
+func (m *memGroups) Update(id, name, pattern string) (groups.Group, error) {
+	name, pattern, err := groups.Validate(name, pattern)
+	if err != nil {
+		return groups.Group{}, err
+	}
+	i := slices.IndexFunc(m.items, func(g groups.Group) bool { return g.ID == id })
+	if i < 0 {
+		return groups.Group{}, groups.ErrNotFound
+	}
+	g, err := groups.Restore(id, name, pattern, m.items[i].CreatedAt)
+	if err == nil {
+		m.items[i] = g
+	}
+	return g, err
+}
+
+func (m *memGroups) Remove(id string) error {
+	m.items = slices.DeleteFunc(m.items, func(g groups.Group) bool { return g.ID == id })
+	return nil
+}
+
 // testSettings is one user's settings kept in memory.
 type testSettings struct {
-	*groups.Store
+	*memGroups
 	mode  string
 	tz    string
 	size  int
 	sched string
 	teams string
+
+	assignees string
 }
 
-func newTestSettings() *testSettings { return &testSettings{Store: groups.NewStore(), mode: modeTabs} }
+func newTestSettings() *testSettings { return &testSettings{memGroups: &memGroups{}, mode: modeTabs} }
 
 func (s *testSettings) GroupMode() (string, error) { return s.mode, nil }
 func (s *testSettings) TimeZone() (string, error)  { return s.tz, nil }
@@ -172,6 +213,8 @@ func (s *testSettings) OnCallSchedule() (string, error)   { return s.sched, nil 
 func (s *testSettings) SetOnCallSchedule(id string) error { s.sched = id; return nil }
 func (s *testSettings) Teams() (string, error)            { return s.teams, nil }
 func (s *testSettings) SetTeams(v string) error           { s.teams = v; return nil }
+func (s *testSettings) Assignees() (string, error)        { return s.assignees, nil }
+func (s *testSettings) SetAssignees(v string) error       { s.assignees = v; return nil }
 func (s *testSettings) list() []groups.Group              { gl, _ := s.All(); return gl }
 func settingsOf(srv *Server) *testSettings                { return srv.Settings(nil).(*testSettings) }
 
@@ -223,14 +266,9 @@ func TestIndexRenders(t *testing.T) {
 	}
 	// No Acker configured: no Acknowledge button, but already-acked incidents show Acked.
 	if strings.Contains(html, "/acknowledge") || !strings.Contains(html, `class="acked"`) {
-		t.Error("without PD_FROM_EMAIL only the Acked state may be shown")
+		t.Error("without actions only the Acked state may be shown")
 	}
 
-	for _, path := range []string{"/healthz", "/static/style.css", "/static/app.js"} {
-		if rec, _ := do(srv, httptest.NewRequest(http.MethodGet, path, nil)); rec.Code != http.StatusOK {
-			t.Errorf("%s: status %d", path, rec.Code)
-		}
-	}
 }
 
 func postForm(path string, form url.Values) *http.Request {
@@ -376,7 +414,7 @@ func TestGroupTabs(t *testing.T) {
 	snap := Snapshot{Incidents: sample(), UpdatedAt: now}
 
 	q := func(tab string) url.Values { return url.Values{"tab": {tab}} }
-	d := buildPage(snap, gl, q("all"), 30*time.Second, time.UTC, now)
+	d := buildPage(snap, gl, q("all"), assigneeFilter{}, 30*time.Second, time.UTC, now)
 	if got := titles(d); got != "" {
 		t.Errorf("all: %q", got)
 	}
@@ -393,13 +431,13 @@ func TestGroupTabs(t *testing.T) {
 		t.Errorf("counts %v", c)
 	}
 
-	d = buildPage(snap, gl, q("g-"+cloud.ID), 30*time.Second, time.UTC, now)
+	d = buildPage(snap, gl, q("g-"+cloud.ID), assigneeFilter{}, 30*time.Second, time.UTC, now)
 	if got := titles(d); got != "Cert expiry|API 5xx" || d.ShowGroup || d.Rows[0].Group != "g-"+cloud.ID {
 		t.Errorf("cloud tab: %s showGroup=%v group=%s", got, d.ShowGroup, d.Rows[0].Group)
 	}
 
 	// Without groups the regular tab offers the Group button with a suggestion.
-	d = buildPage(snap, nil, q("all"), 30*time.Second, time.UTC, now)
+	d = buildPage(snap, nil, q("all"), assigneeFilter{}, 30*time.Second, time.UTC, now)
 	if !d.ShowGroup || d.Rows[3].GroupPattern != "API *" {
 		t.Errorf("regular tab must offer Group with a suggestion: %+v", d.Rows[3])
 	}
@@ -599,7 +637,7 @@ func TestRowsMode(t *testing.T) {
 	snap := Snapshot{Incidents: sample(), UpdatedAt: now}
 	q := func(s string) url.Values { v, _ := url.ParseQuery(s); return v }
 
-	d := buildPage(snap, gl, q("groups=rows"), 30*time.Second, time.UTC, now)
+	d := buildPage(snap, gl, q("groups=rows"), assigneeFilter{}, 30*time.Second, time.UTC, now)
 	if d.GroupMode != "rows" {
 		t.Fatalf("mode %q", d.GroupMode)
 	}
@@ -631,7 +669,7 @@ func TestRowsMode(t *testing.T) {
 	}
 
 	// Low tab: no group members match, so no group row.
-	d = buildPage(snap, gl, q("groups=rows&tab=low"), 30*time.Second, time.UTC, now)
+	d = buildPage(snap, gl, q("groups=rows&tab=low"), assigneeFilter{}, 30*time.Second, time.UTC, now)
 	for _, it := range d.Items {
 		if it.Group != nil {
 			t.Error("Low tab must not show the Databases group")
@@ -639,11 +677,11 @@ func TestRowsMode(t *testing.T) {
 	}
 
 	// Mode links: Tabs is explicit (a bare URL would fall back to the cookie).
-	d = buildPage(snap, gl, q("tab=high"), 30*time.Second, time.UTC, now)
+	d = buildPage(snap, gl, q("tab=high"), assigneeFilter{}, 30*time.Second, time.UTC, now)
 	if d.ModeTabsURL != "/?tab=high&groups=tabs" || d.ModeRowsURL != "/?groups=rows&tab=high" {
 		t.Errorf("mode urls: %s %s", d.ModeTabsURL, d.ModeRowsURL)
 	}
-	d = buildPage(snap, gl, q("tab=g-"+dbs.ID), 30*time.Second, time.UTC, now)
+	d = buildPage(snap, gl, q("tab=g-"+dbs.ID), assigneeFilter{}, 30*time.Second, time.UTC, now)
 	if d.ModeRowsURL != "/?groups=rows" {
 		t.Errorf("from a group tab, Rows goes to All: %s", d.ModeRowsURL)
 	}
@@ -870,11 +908,14 @@ func TestPageSizeSaved(t *testing.T) {
 
 type fakeTeams struct {
 	all, mine []pagerduty.Team
+	meID      string
 	mineErr   error
 }
 
 func (f fakeTeams) ListTeams(context.Context) ([]pagerduty.Team, error) { return f.all, nil }
-func (f fakeTeams) MyTeams(context.Context) ([]pagerduty.Team, error)   { return f.mine, f.mineErr }
+func (f fakeTeams) Me(context.Context) (pagerduty.Me, error) {
+	return pagerduty.Me{ID: f.meID, Teams: f.mine}, f.mineErr
+}
 
 func TestTeamFilter(t *testing.T) {
 	incs := sample() // A, B, C, D
@@ -922,5 +963,17 @@ func TestTeamFilter(t *testing.T) {
 	gs.teams = ""
 	if got := shown(); got != "ABCD" {
 		t.Errorf("no own teams: default all, got %s", got)
+	}
+}
+
+func TestStaticHandler(t *testing.T) {
+	h, err := StaticHandler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/static/style.css", "/static/app.js", "/static/theme.js"} {
+		if rec, _ := do(h, httptest.NewRequest(http.MethodGet, path, nil)); rec.Code != http.StatusOK {
+			t.Errorf("%s: status %d", path, rec.Code)
+		}
 	}
 }

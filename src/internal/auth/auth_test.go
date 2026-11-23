@@ -45,7 +45,7 @@ func newTestApp(t *testing.T, opt Options) (*Auth, http.Handler) {
 	a.Register(mux)
 	mux.Handle("/", a.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, ok := UserFrom(r.Context())
-		if !ok && r.URL.Path != "/healthz" && !strings.HasPrefix(r.URL.Path, "/static/") {
+		if !ok {
 			t.Errorf("%s reached the app without a user", r.URL.Path)
 		}
 		io.WriteString(w, "user="+u.Name)
@@ -95,11 +95,6 @@ func TestRequireRedirectsOr401(t *testing.T) {
 	}
 	if rec := do(h, httptest.NewRequest("POST", "/refresh", nil)); rec.Code != http.StatusUnauthorized {
 		t.Errorf("post: want 401, got %d", rec.Code)
-	}
-	for _, p := range []string{"/healthz", "/static/style.css"} {
-		if rec := do(h, httptest.NewRequest("GET", p, nil)); rec.Code != http.StatusOK {
-			t.Errorf("%s must stay public, got %d", p, rec.Code)
-		}
 	}
 }
 

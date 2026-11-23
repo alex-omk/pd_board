@@ -61,6 +61,9 @@ var migrations = []string{
 	// Teams shown: '' = default (the user's own teams, else all), 'all',
 	// 'mine', or comma-separated team IDs.
 	`ALTER TABLE profiles ADD COLUMN teams TEXT NOT NULL DEFAULT '';`,
+	// The "Assigned to" filter: JSON [{"id","name"}] (the board's format),
+	// '' = everyone.
+	`ALTER TABLE profiles ADD COLUMN assignees TEXT NOT NULL DEFAULT '';`,
 }
 
 type DB struct {
@@ -410,6 +413,31 @@ func (p *Profile) Teams() (string, error) {
 		return "", fmt.Errorf("load settings: %w", err)
 	}
 	return v, nil
+}
+
+// MaxAssigneesLen caps the saved "Assigned to" filter.
+const MaxAssigneesLen = 32 << 10
+
+// Assignees is the user's "Assigned to" filter as the board saved it.
+func (p *Profile) Assignees() (string, error) {
+	ctx, cancel := p.ctx()
+	defer cancel()
+	var v string
+	err := p.d.sql.QueryRowContext(ctx, `SELECT assignees FROM profiles WHERE user_key = ?`, p.key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load settings: %w", err)
+	}
+	return v, nil
+}
+
+func (p *Profile) SetAssignees(v string) error {
+	if len(v) > MaxAssigneesLen {
+		return errors.New("assignee filter too long")
+	}
+	return p.setColumn("assignees", v)
 }
 
 func (p *Profile) SetTeams(v string) error {

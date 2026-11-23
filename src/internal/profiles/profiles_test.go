@@ -3,6 +3,7 @@ package profiles
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -217,5 +218,27 @@ func TestTeamsSetting(t *testing.T) {
 		if err := p.SetTeams(bad); err == nil {
 			t.Errorf("%q must be refused", bad)
 		}
+	}
+}
+
+func TestAssigneesSetting(t *testing.T) {
+	db, _ := Open("")
+	defer db.Close()
+	p := db.For("local:oncall", "oncall")
+	if v, _ := p.Assignees(); v != "" {
+		t.Fatalf("default = %q", v)
+	}
+	const v = `[{"id":"me"},{"id":"PU1","name":"Taras Shevchuk"}]`
+	if err := p.SetAssignees(v); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.Assignees(); got != v {
+		t.Errorf("assignees = %q", got)
+	}
+	if got, _ := db.For("local:other", "").Assignees(); got != "" {
+		t.Error("another user keeps everyone")
+	}
+	if err := p.SetAssignees(strings.Repeat("x", MaxAssigneesLen+1)); err == nil {
+		t.Error("too long must be refused")
 	}
 }

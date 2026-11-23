@@ -159,14 +159,8 @@ func (a *Auth) Register(mux *http.ServeMux) {
 
 // Require lets signed-in users through to next. Others are sent to the login
 // page (page loads) or get 401 (background requests from the board's JS).
-// /healthz and /static/ stay public: the Docker healthcheck and the login
-// page's stylesheet need them.
 func (a *Auth) Require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/static/") {
-			next.ServeHTTP(w, r)
-			return
-		}
 		u, ok := a.user(r)
 		if !ok {
 			if isNavigation(r) {

@@ -34,7 +34,6 @@ const (
 type Options struct {
 	APIURL       string
 	PollInterval time.Duration
-	FromEmail    string // From for API keys that need it (account-level keys)
 	Location     *time.Location
 	Settings     func(*http.Request) board.Settings // the requesting user's own settings
 	Log          *slog.Logger
@@ -140,7 +139,7 @@ func (m *Manager) get(cred auth.PDCredential) (*entry, error) {
 			return u.Key()
 		},
 	}
-	deps.Actions = board.NewIncidentActions(client, m.opt.FromEmail, poller, details, log)
+	deps.Actions = board.NewIncidentActions(client, poller, details, log)
 	srv, err := board.NewServer(deps)
 	if err != nil {
 		return nil, err

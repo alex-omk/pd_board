@@ -1,7 +1,6 @@
 // Package groups defines incident groups: each one is a title pattern whose
 // matching incidents are shown together (own tab or collapsible row). Groups
-// are personal; they are stored per user by package profiles. Store here is
-// an in-memory implementation used in tests.
+// are personal; they are stored per user by package profiles.
 package groups
 
 import (
@@ -10,9 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 )
@@ -143,58 +140,3 @@ func Draft(id, pattern string) (Group, error) {
 
 // ErrNotFound is returned when editing a group that doesn't exist (anymore).
 var ErrNotFound = errors.New("group not found")
-
-// Store keeps one user's groups in memory, in creation order.
-type Store struct {
-	now func() time.Time
-
-	mu    sync.RWMutex
-	items []Group
-}
-
-func NewStore() *Store { return &Store{now: time.Now} }
-
-// All returns the groups in creation order.
-func (s *Store) All() ([]Group, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return slices.Clone(s.items), nil
-}
-
-func (s *Store) Add(name, pattern string) (Group, error) {
-	name, pattern, re, err := validate(name, pattern)
-	if err != nil {
-		return Group{}, err
-	}
-	g := Group{ID: NewID(), Name: name, Pattern: pattern, CreatedAt: s.now().UTC(), re: re}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.items = append(s.items, g)
-	return g, nil
-}
-
-// Update changes a group's name and pattern; it keeps its place in the order.
-func (s *Store) Update(id, name, pattern string) (Group, error) {
-	name, pattern, re, err := validate(name, pattern)
-	if err != nil {
-		return Group{}, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.items, func(g Group) bool { return g.ID == id })
-	if i < 0 {
-		return Group{}, ErrNotFound
-	}
-	s.items[i].Name, s.items[i].Pattern, s.items[i].re = name, pattern, re
-	return s.items[i], nil
-}
-
-// Remove deletes a group; its incidents go back to the regular tabs.
-func (s *Store) Remove(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if i := slices.IndexFunc(s.items, func(g Group) bool { return g.ID == id }); i >= 0 {
-		s.items = slices.Delete(s.items, i, i+1)
-	}
-	return nil
-}

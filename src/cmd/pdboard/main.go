@@ -16,7 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	_ "time/tzdata" // BOARD_TIMEZONE must work in minimal images without zoneinfo
+	_ "time/tzdata" // user time zones must work in images without zoneinfo
 
 	"pdboard/internal/auth"
 	"pdboard/internal/board"
@@ -54,16 +54,6 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if cfg.IgnoredTeamIDs {
-		log.Warn("PD_TEAM_IDS is ignored: each user picks teams in the board header; remove it from .env")
-	}
-	if cfg.IgnoredTimezone {
-		log.Warn("BOARD_TIMEZONE is ignored: each user picks a time zone (or Auto, the browser's) in the board header; remove it from .env")
-	}
-	if cfg.IgnoredGroupsFile {
-		log.Warn("GROUPS_FILE is ignored: groups are personal and stored per user in DB_FILE")
-	}
-	removeOldGroupFiles(cfg.DBFile, log)
 	profileDB, err := profiles.Open(cfg.DBFile)
 	if err != nil {
 		return err
@@ -71,10 +61,6 @@ func run(log *slog.Logger) error {
 	defer profileDB.Close()
 	if !profileDB.Persistent() {
 		log.Warn("DB_FILE is not set: user settings and groups are kept in memory and lost on restart")
-	}
-
-	if cfg.IgnoredAPIKey {
-		log.Warn("PD_API_KEY in the environment is ignored: users enter a key after signing in and it is kept in memory only; remove it from .env")
 	}
 
 	secret, err := sessionSecret(cfg, log)
@@ -105,7 +91,6 @@ func run(log *slog.Logger) error {
 	boards = workspace.New(workspace.Options{
 		APIURL:       cfg.APIURL,
 		PollInterval: cfg.PollInterval,
-		FromEmail:    cfg.FromEmail,
 		Location:     time.UTC, // only until the browser reports its zone
 		Settings: func(r *http.Request) board.Settings {
 			u, _ := auth.UserFrom(r.Context())
@@ -131,7 +116,6 @@ func run(log *slog.Logger) error {
 	mux := http.NewServeMux()
 	authn.Register(mux)
 	mux.Handle("GET /static/", static)
-	mux.HandleFunc("GET /healthz", probe.Live) // Docker HEALTHCHECK
 	mux.HandleFunc("GET /livez", probe.Live)
 	mux.HandleFunc("GET /readyz", probe.Ready)
 	mux.Handle("/", authn.Require(boards))
@@ -181,11 +165,9 @@ func run(log *slog.Logger) error {
 	case <-ctx.Done():
 	}
 
-	// Readiness fails first so Kubernetes stops sending traffic, then (after
-	// SHUTDOWN_DELAY, for the endpoints to update) open requests finish.
+	// Readiness fails first, then open requests finish.
 	probe.Drain()
-	log.Info("shutting down", "delay", cfg.ShutdownDelay)
-	time.Sleep(cfg.ShutdownDelay)
+	log.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	err = srv.Shutdown(shutdownCtx)
@@ -195,22 +177,6 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	return nil
-}
-
-// removeOldGroupFiles deletes the files of the old shared groups (and of
-// even older features) next to the database.
-func removeOldGroupFiles(dbFile string, log *slog.Logger) {
-	if dbFile == "" {
-		return
-	}
-	dir := filepath.Dir(dbFile)
-	for _, name := range []string{"groups.json", "filters.json", "excludes.json"} {
-		if err := os.Remove(filepath.Join(dir, name)); err == nil {
-			log.Info("removed " + name + " (shared groups are gone; groups are per user now)")
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			log.Warn("remove "+name, "err", err)
-		}
-	}
 }
 
 // checkPDKey asks PagerDuty whether an API key typed in on /pd-key can read
@@ -233,7 +199,7 @@ func checkPDKey(apiURL string) func(context.Context, string) error {
 }
 
 // sessionSecret returns the key that signs session cookies: SESSION_SECRET if
-// set, otherwise a random key kept in session.key next to GROUPS_FILE so
+// set, otherwise a random key kept in session.key next to DB_FILE so
 // sessions survive restarts. Without a data directory the key lives in memory
 // and everyone signs in again after a restart.
 func sessionSecret(cfg config.Config, log *slog.Logger) ([]byte, error) {
@@ -281,7 +247,7 @@ func healthcheck() error {
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("healthz: HTTP %d", resp.StatusCode)
+		return fmt.Errorf("livez: HTTP %d", resp.StatusCode)
 	}
 	return nil
 }

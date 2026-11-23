@@ -87,11 +87,9 @@ func (e *APIError) Error() string {
 }
 
 type ListIncidentsOptions struct {
-	Statuses   []string
-	Urgencies  []string
-	TeamIDs    []string
-	ServiceIDs []string
-	SortBy     string // e.g. "created_at:desc"
+	Statuses []string
+	TeamIDs  []string
+	SortBy   string // e.g. "created_at:desc"
 	// DateRangeAll ignores since/until. Without it PagerDuty only returns
 	// incidents from the last month, which would hide old open incidents.
 	DateRangeAll bool
@@ -102,14 +100,8 @@ func (o ListIncidentsOptions) values() url.Values {
 	for _, s := range o.Statuses {
 		q.Add("statuses[]", s)
 	}
-	for _, u := range o.Urgencies {
-		q.Add("urgencies[]", u)
-	}
 	for _, t := range o.TeamIDs {
 		q.Add("team_ids[]", t)
-	}
-	for _, s := range o.ServiceIDs {
-		q.Add("service_ids[]", s)
 	}
 	if o.SortBy != "" {
 		q.Set("sort_by", o.SortBy)
@@ -247,21 +239,17 @@ func (c *Client) ListIncidentLogEntries(ctx context.Context, id string, overview
 }
 
 // SetIncidentStatus changes an incident's status (acknowledged or resolved)
-// and returns the updated incident. With a user API token PagerDuty takes the
-// user from the token, so fromEmail may be empty; an account-level key needs
-// it (From header). Note: setting a resolved incident to acknowledged or
-// triggered reopens it.
-func (c *Client) SetIncidentStatus(ctx context.Context, id, status, fromEmail string) (Incident, error) {
+// and returns the updated incident. A user token (API or OAuth) acts as its
+// user; for OAuth tokens the user's email goes in From. Note: setting a
+// resolved incident to acknowledged or triggered reopens it.
+func (c *Client) SetIncidentStatus(ctx context.Context, id, status string) (Incident, error) {
 	body := map[string]any{"incident": map[string]string{"type": "incident_reference", "status": status}}
 	var resp struct {
 		Incident Incident `json:"incident"`
 	}
-	if c.email != "" {
-		fromEmail = c.email // acting as the signed-in user
-	}
 	var extra http.Header
-	if fromEmail != "" {
-		extra = http.Header{"From": {fromEmail}}
+	if c.email != "" { // OAuth: acting as the signed-in user
+		extra = http.Header{"From": {c.email}}
 	}
 	err := c.do(ctx, http.MethodPut, "/incidents/"+url.PathEscape(id), nil, body, extra, &resp)
 	return resp.Incident, err
@@ -539,16 +527,21 @@ func (c *Client) ListTeams(ctx context.Context) ([]Team, error) {
 	return all, nil
 }
 
-// MyTeams returns the teams of the user the token belongs to. Account-level
-// API keys have no user: PagerDuty answers with an error.
-func (c *Client) MyTeams(ctx context.Context) ([]Team, error) {
+// Me is the user a token belongs to, with their teams.
+type Me struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Teams []Team `json:"teams"`
+}
+
+// Me returns the user the token belongs to. Account-level API keys have no
+// user: PagerDuty answers with an error.
+func (c *Client) Me(ctx context.Context) (Me, error) {
 	var out struct {
-		User struct {
-			Teams []Team `json:"teams"`
-		} `json:"user"`
+		User Me `json:"user"`
 	}
 	if err := c.get(ctx, "/users/me", url.Values{"include[]": {"teams"}}, &out); err != nil {
-		return nil, err
+		return Me{}, err
 	}
-	return out.User.Teams, nil
+	return out.User, nil
 }

@@ -114,16 +114,15 @@ jobs:
           cache-to: type=gha,mode=max
 
       # Start the image the way compose does (read-only root, a volume on
-      # /data, local sign-in) and check /healthz and the login page.
+      # /data, local sign-in) and check the probes, metrics and login page.
       - name: Smoke test
         run: |
           docker run -d --name pdboard --read-only -v pdboard-ci-data:/data -p 8080:8080 -p 9090:9090 \
             -e BOARD_USERNAME=ci -e BOARD_PASSWORD=ci-password pdboard:ci
           for i in $(seq 1 30); do
-            curl -fsS http://127.0.0.1:8080/healthz && break
+            curl -fsS http://127.0.0.1:8080/livez && break
             sleep 1
           done
-          curl -fsS http://127.0.0.1:8080/healthz
           code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/login)"
           [ "$code" = 200 ] || { echo "::error::/login returned $code"; exit 1; }
           code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)"

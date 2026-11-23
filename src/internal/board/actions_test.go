@@ -19,7 +19,7 @@ func (f *fakeStatusClient) GetIncident(_ context.Context, id string) (pagerduty.
 	return pagerduty.Incident{ID: id, Status: f.status}, nil
 }
 
-func (f *fakeStatusClient) SetIncidentStatus(_ context.Context, id, status, _ string) (pagerduty.Incident, error) {
+func (f *fakeStatusClient) SetIncidentStatus(_ context.Context, id, status string) (pagerduty.Incident, error) {
 	f.puts = append(f.puts, status)
 	f.status = status
 	return pagerduty.Incident{ID: id, Status: status}, nil
@@ -30,7 +30,7 @@ func newTestActions(c *fakeStatusClient) (*IncidentActions, *Poller) {
 	p := NewPoller(countingLister{calls: make(chan struct{}, 10)}, pagerduty.ListIncidentsOptions{}, time.Hour, log)
 	p.Refresh(context.Background()) // snapshot = sample()
 	<-p.lister.(countingLister).calls
-	return NewIncidentActions(c, "", p, NewDetailsCache(&fakeFetcher{}, time.Minute), log), p
+	return NewIncidentActions(c, p, NewDetailsCache(&fakeFetcher{}, time.Minute), log), p
 }
 
 func TestAcknowledgeChecksStatusFirst(t *testing.T) {

@@ -65,6 +65,12 @@ func shift(user, name, sched string, level int, start, end string) pagerduty.OnC
 		EscalationLevel: level, Start: ts(start), End: ts(end)}
 }
 
+func buildSide(t *testing.T, srv *Server, st Settings, q url.Values, at time.Time, teamIDs []string) *onCallView {
+	t.Helper()
+	v, _ := srv.buildOnCall(t.Context(), st, q, "/", time.UTC, at, teamIDs, false)
+	return v
+}
+
 func TestOnCallSidebar(t *testing.T) {
 	f := &fakeOnCall{
 		schedules: []pagerduty.Schedule{{ID: "S1", Name: "Primary"}, {ID: "S2", Name: "Secondary"}},
@@ -79,7 +85,7 @@ func TestOnCallSidebar(t *testing.T) {
 	srv.OnCall = NewOnCallCache(f, nil)
 	at := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC) // a Sunday
 
-	v := srv.buildOnCall(t.Context(), gs, url.Values{}, "/", time.UTC, at, nil)
+	v := buildSide(t, srv, gs, url.Values{}, at, nil)
 	if v.Error != "" || v.Schedule != "Primary" || len(v.Schedules) != 2 || !v.Schedules[0].Selected {
 		t.Fatalf("view = %+v", v)
 	}
@@ -121,11 +127,11 @@ func TestOnCallSidebar(t *testing.T) {
 	// The picked schedule wins; cached answers are reused.
 	gs.sched = "S2"
 	calls := f.calls
-	v = srv.buildOnCall(t.Context(), gs, url.Values{"cal": {"2026-11"}}, "/", time.UTC, at, nil)
+	v = buildSide(t, srv, gs, url.Values{"cal": {"2026-11"}}, at, nil)
 	if v.Schedule != "Secondary" || len(v.Now) != 1 || v.Now[0].Name != "Other Person" {
 		t.Errorf("S2 = %+v", v)
 	}
-	srv.buildOnCall(t.Context(), gs, url.Values{"cal": {"2026-11"}}, "/", time.UTC, at, nil)
+	buildSide(t, srv, gs, url.Values{"cal": {"2026-11"}}, at, nil)
 	if f.calls != calls+2 { // S2's two ranges once; schedules were cached
 		t.Errorf("PagerDuty calls: %d, want %d", f.calls, calls+2)
 	}
@@ -135,15 +141,15 @@ func TestOnCallSidebarErrors(t *testing.T) {
 	srv, gs := newBoard(t, Snapshot{UpdatedAt: now}, &fakeFetcher{})
 	srv.Log = slog.New(slog.DiscardHandler)
 	srv.OnCall = NewOnCallCache(&fakeOnCall{err: &pagerduty.APIError{StatusCode: 403}}, nil)
-	if v := srv.buildOnCall(t.Context(), gs, url.Values{}, "/", time.UTC, now, nil); !strings.Contains(v.Error, "oncalls.read") {
+	if v := buildSide(t, srv, gs, url.Values{}, now, nil); !strings.Contains(v.Error, "oncalls.read") {
 		t.Errorf("403: %q", v.Error)
 	}
 	srv.OnCall = NewOnCallCache(&fakeOnCall{}, nil)
-	if v := srv.buildOnCall(t.Context(), gs, url.Values{}, "/", time.UTC, now, nil); v.Error != "No on-call schedules or escalation policies found for the selected teams." {
+	if v := buildSide(t, srv, gs, url.Values{}, now, nil); v.Error != "No on-call schedules or escalation policies found for the selected teams." {
 		t.Errorf("no schedules: %q", v.Error)
 	}
 	srv.OnCall = nil
-	if v := srv.buildOnCall(t.Context(), gs, url.Values{}, "/", time.UTC, now, nil); v != nil {
+	if v := buildSide(t, srv, gs, url.Values{}, now, nil); v != nil {
 		t.Error("no cache: no sidebar")
 	}
 }
@@ -158,7 +164,7 @@ func TestTeamSchedulesFromEscalationPolicies(t *testing.T) {
 		}}},
 		schedules: []pagerduty.Schedule{{ID: "S2", Name: "Backup"}, {ID: "S3", Name: "Tagged"}},
 	}
-	got, err := NewOnCallCache(f, nil).Sources(t.Context(), []string{"T1"})
+	got, err := NewOnCallCache(f, nil).Sources(t.Context(), []string{"T1"}, false)
 	var ids []string
 	for _, s := range got {
 		ids = append(ids, s.ID+":"+s.Name)
@@ -169,7 +175,7 @@ func TestTeamSchedulesFromEscalationPolicies(t *testing.T) {
 
 	// Without a team filter: every schedule, policies aren't read.
 	f2 := &fakeOnCall{schedules: []pagerduty.Schedule{{ID: "S9", Name: "All"}}}
-	if got, _ := NewOnCallCache(f2, nil).Sources(t.Context(), nil); len(got) != 1 || got[0].Policy {
+	if got, _ := NewOnCallCache(f2, nil).Sources(t.Context(), nil, false); len(got) != 1 || got[0].Policy {
 		t.Errorf("no team filter: %+v (%d calls)", got, f2.calls)
 	}
 }
@@ -193,7 +199,7 @@ func TestOnCallFromEscalationPolicies(t *testing.T) {
 	srv, gs := newBoard(t, Snapshot{UpdatedAt: now}, &fakeFetcher{})
 	srv.OnCall = NewOnCallCache(f, nil)
 	at := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
-	v := srv.buildOnCall(t.Context(), gs, url.Values{}, "/", time.UTC, at, []string{"T1"})
+	v := buildSide(t, srv, gs, url.Values{}, at, []string{"T1"})
 	if v.Error != "" || v.Schedule != "Ops policy" || len(v.Now) != 1 || v.Now[0].Name != "Taras Shevchuk" ||
 		v.Next == nil || v.Next.Name != "Olena Kovalenko" || len(v.Weeks) == 0 || len(v.Legend) != 2 {
 		t.Fatalf("view = %+v", v)
@@ -204,12 +210,12 @@ func TestOnCallFromEscalationPolicies(t *testing.T) {
 func TestOnCallInterruptedNotCached(t *testing.T) {
 	f := &fakeOnCall{err: context.Canceled}
 	c := NewOnCallCache(f, nil)
-	if _, err := c.Sources(t.Context(), nil); err == nil {
+	if _, err := c.Sources(t.Context(), nil, false); err == nil {
 		t.Fatal("want the error")
 	}
 	f.err = nil
 	f.schedules = []pagerduty.Schedule{{ID: "S1", Name: "Primary"}}
-	if got, err := c.Sources(t.Context(), nil); err != nil || len(got) != 1 {
+	if got, err := c.Sources(t.Context(), nil, false); err != nil || len(got) != 1 {
 		t.Errorf("after an interrupted fetch the next call must ask again: %+v %v", got, err)
 	}
 }
@@ -230,5 +236,14 @@ func TestOnCallLoadedSeparately(t *testing.T) {
 	_, frag := do(srv, httptest.NewRequest(http.MethodGet, "/oncall?base=%2F%3Ftab%3Dhigh&cal=2026-11", nil))
 	if !strings.Contains(frag, `<aside class="side"`) || !strings.Contains(frag, "Taras Shevchuk") || !strings.Contains(frag, `href="/?tab=high&amp;cal=2026-10"`) {
 		t.Errorf("fragment = %.400s", frag)
+	}
+
+	// Once cached, the page (auto-refresh, another tab) carries the sidebar
+	// itself, so it doesn't blink, and PagerDuty isn't asked again.
+	calls := f.calls
+	_, html = do(srv, httptest.NewRequest(http.MethodGet, "/?tab=low&cal=2026-11", nil))
+	if strings.Contains(html, "data-side-url") || !strings.Contains(html, "Taras Shevchuk") ||
+		!strings.Contains(html, `href="/?tab=low&amp;cal=2026-10"`) || f.calls != calls {
+		t.Errorf("cached sidebar must be inline (%d new calls)", f.calls-calls)
 	}
 }
