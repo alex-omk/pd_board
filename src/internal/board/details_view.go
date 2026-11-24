@@ -54,7 +54,8 @@ type incidentView struct {
 	ErrorTitle string
 	Error      string
 
-	ActionsEnabled bool // Acknowledge / Resolve buttons next to "Open in PagerDuty"
+	ActionsEnabled  bool // Acknowledge / Resolve buttons next to "Open in PagerDuty"
+	ReassignEnabled bool // and Reassign
 
 	ID           string
 	Number       int
@@ -70,6 +71,7 @@ type incidentView struct {
 	EscalationPolicy *linkView
 	Teams            []linkView
 	Assignees        []timedLinkView
+	AssigneeIDs      []string // PagerDuty user IDs, for the Reassign picker
 	AssignedVia      string
 	Acks             []timedLinkView
 
@@ -147,6 +149,7 @@ func buildIncidentView(d Details, loc *time.Location, now time.Time) incidentVie
 	}
 	for _, a := range inc.Assignments {
 		v.Assignees = append(v.Assignees, timedLinkView{Link: link(a.Assignee), At: ts(a.At)})
+		v.AssigneeIDs = append(v.AssigneeIDs, a.Assignee.ID)
 	}
 	for _, a := range inc.Acknowledgements {
 		v.Acks = append(v.Acks, timedLinkView{Link: link(a.Acknowledger), At: ts(a.At)})

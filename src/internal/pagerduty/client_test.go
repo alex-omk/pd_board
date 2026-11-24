@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -178,6 +179,67 @@ func TestSetIncidentStatus(t *testing.T) {
 	inc, err := NewClient(srv.URL, "k", srv.Client()).SetIncidentStatus(t.Context(), "Q1", StatusAcknowledged)
 	if err != nil || inc.Status != StatusAcknowledged || inc.IncidentNumber != 7 {
 		t.Fatalf("inc = %+v, err = %v", inc, err)
+	}
+}
+
+func TestReassignIncident(t *testing.T) {
+	var bodies []string
+	var from []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/incidents/Q1" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		from = append(from, r.Header.Get("From"))
+		w.Write([]byte(`{"incident":{"id":"Q1","status":"triggered","assignments":[{"assignee":{"id":"U2","summary":"Olena"}}]}}`))
+	}))
+	defer srv.Close()
+
+	u := NewUserClient(srv.URL, "user-at", "olena@example.com", srv.Client())
+	inc, err := u.ReassignIncident(t.Context(), "Q1", Reassignment{UserIDs: []string{"U2", "U3"}})
+	if err != nil || inc.Status != StatusTriggered || len(inc.Assignments) != 1 || inc.Assignments[0].Assignee.Summary != "Olena" {
+		t.Fatalf("inc = %+v, err = %v", inc, err)
+	}
+	if _, err := NewClient(srv.URL, "k", srv.Client()).ReassignIncident(t.Context(), "Q1", Reassignment{PolicyID: "EP1"}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`{"incident":{"assignments":[{"assignee":{"id":"U2","type":"user_reference"}},{"assignee":{"id":"U3","type":"user_reference"}}],"type":"incident_reference"}}`,
+		`{"incident":{"escalation_policy":{"id":"EP1","type":"escalation_policy_reference"},"type":"incident_reference"}}`,
+	}
+	if !slices.Equal(bodies, want) || !slices.Equal(from, []string{"olena@example.com", ""}) {
+		t.Errorf("bodies = %q, from = %q", bodies, from)
+	}
+}
+
+func TestUsers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case r.URL.Path != "/users":
+			t.Errorf("unexpected %s", r.URL.Path)
+		case q.Get("query") != "":
+			if q.Get("query") != "ol" || q.Get("limit") != "25" || q.Has("team_ids[]") {
+				t.Errorf("search query = %v", q)
+			}
+			w.Write([]byte(`{"users":[{"id":"U2","name":"Olena"}]}`))
+		case q.Get("offset") == "0":
+			if q["team_ids[]"][0] != "T1" || q["team_ids[]"][1] != "T2" {
+				t.Errorf("team filter = %v", q["team_ids[]"])
+			}
+			w.Write([]byte(`{"users":[{"id":"U1","name":"Taras"}],"more":true}`))
+		default:
+			w.Write([]byte(`{"users":[{"id":"U2","name":"Olena"}],"more":false}`))
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "k", srv.Client())
+	if users, err := c.ListUsers(t.Context(), []string{"T1", "T2"}); err != nil || len(users) != 2 || users[1].Name != "Olena" {
+		t.Fatalf("users = %+v, %v", users, err)
+	}
+	if users, err := c.SearchUsers(t.Context(), "ol"); err != nil || len(users) != 1 || users[0].ID != "U2" {
+		t.Fatalf("search = %+v, %v", users, err)
 	}
 }
 

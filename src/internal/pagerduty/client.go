@@ -243,7 +243,37 @@ func (c *Client) ListIncidentLogEntries(ctx context.Context, id string, overview
 // user; for OAuth tokens the user's email goes in From. Note: setting a
 // resolved incident to acknowledged or triggered reopens it.
 func (c *Client) SetIncidentStatus(ctx context.Context, id, status string) (Incident, error) {
-	body := map[string]any{"incident": map[string]string{"type": "incident_reference", "status": status}}
+	return c.updateIncident(ctx, id, map[string]any{"status": status})
+}
+
+// Reassignment is who an incident is given to: people, or an escalation
+// policy (whose first level is then paged).
+type Reassignment struct {
+	UserIDs  []string
+	PolicyID string
+}
+
+// ReassignIncident gives an incident to the people or the escalation policy
+// in to and returns the updated incident. PagerDuty triggers it again and
+// notifies the new assignees.
+func (c *Client) ReassignIncident(ctx context.Context, id string, to Reassignment) (Incident, error) {
+	fields := map[string]any{}
+	if to.PolicyID != "" {
+		fields["escalation_policy"] = map[string]string{"id": to.PolicyID, "type": "escalation_policy_reference"}
+	} else {
+		assignments := make([]map[string]any, 0, len(to.UserIDs))
+		for _, u := range to.UserIDs {
+			assignments = append(assignments, map[string]any{"assignee": map[string]string{"id": u, "type": "user_reference"}})
+		}
+		fields["assignments"] = assignments
+	}
+	return c.updateIncident(ctx, id, fields)
+}
+
+// updateIncident changes the given fields of an incident. A user token (API
+// or OAuth) acts as its user; for OAuth tokens the user's email goes in From.
+func (c *Client) updateIncident(ctx context.Context, id string, fields map[string]any) (Incident, error) {
+	fields["type"] = "incident_reference"
 	var resp struct {
 		Incident Incident `json:"incident"`
 	}
@@ -251,7 +281,7 @@ func (c *Client) SetIncidentStatus(ctx context.Context, id, status string) (Inci
 	if c.email != "" { // OAuth: acting as the signed-in user
 		extra = http.Header{"From": {c.email}}
 	}
-	err := c.do(ctx, http.MethodPut, "/incidents/"+url.PathEscape(id), nil, body, extra, &resp)
+	err := c.do(ctx, http.MethodPut, "/incidents/"+url.PathEscape(id), nil, map[string]any{"incident": fields}, extra, &resp)
 	return resp.Incident, err
 }
 
@@ -525,6 +555,42 @@ func (c *Client) ListTeams(ctx context.Context) ([]Team, error) {
 		}
 	}
 	return all, nil
+}
+
+// ListUsers returns the users of the given teams (all users the credential
+// can see when teamIDs is empty), up to 500.
+func (c *Client) ListUsers(ctx context.Context, teamIDs []string) ([]User, error) {
+	var all []User
+	for offset := 0; offset < maxListed; offset += pageLimit {
+		q := url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(offset)}}
+		for _, t := range teamIDs {
+			q.Add("team_ids[]", t)
+		}
+		var page struct {
+			Users []User `json:"users"`
+			More  bool   `json:"more"`
+		}
+		if err := c.get(ctx, "/users", q, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.Users...)
+		if !page.More {
+			break
+		}
+	}
+	return all, nil
+}
+
+// searchLimit is how many users a search returns.
+const searchLimit = 25
+
+// SearchUsers returns the first users whose name or email matches query.
+func (c *Client) SearchUsers(ctx context.Context, query string) ([]User, error) {
+	var page struct {
+		Users []User `json:"users"`
+	}
+	err := c.get(ctx, "/users", url.Values{"query": {query}, "limit": {strconv.Itoa(searchLimit)}}, &page)
+	return page.Users, err
 }
 
 // Me is the user a token belongs to, with their teams.

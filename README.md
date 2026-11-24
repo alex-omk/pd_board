@@ -51,9 +51,21 @@ Under each title there are row actions:
   reading the current status (an incident already resolved in PagerDuty is not touched).
   The row fades out and tab counters go down without a page reload; errors are shown
   in a toast. Same key requirements as Acknowledge.
+- **Reassign** (every open incident) opens a picker next to the button: **People**
+  (tick one or more) or **Escalation policy** (pick one), then **Reassign to …**.
+  People are listed as **On call now** (the sidebar's schedule: L1, L2, next), then the
+  selected teams' users (`GET /users?team_ids[]=`); the search also asks PagerDuty for
+  anyone else (`GET /users?query=`). Policies are the selected teams' escalation
+  policies. "assigned" marks who has the incident now. The change is
+  `PUT /incidents/{id}` with `assignments` or `escalation_policy`, after reading the
+  current status (a resolved incident is not touched). PagerDuty triggers a reassigned
+  incident again, so an acknowledged one gets its Acknowledge button back; the row
+  updates in place, and leaves the table if the "Assigned to" filter no longer shows
+  it. Needs a credential with write access and the `users.read` and
+  `escalation_policies.read` scopes for the lists.
 - **Multi-select**: checkboxes in the first column (the header one selects the whole
   tab). A bar floating at the bottom of the screen shows "N selected" with
-  **Acknowledge N** (only triggered ones count) and **Resolve N**, plus Clear. Bulk
+  **Acknowledge N** (only triggered ones count), **Resolve N** and **Reassign N**, plus Clear. Bulk
   actions go through `POST /incidents/bulk` with the same per-incident checks
   (4 at a time, max 100 per request); rows update in place, failures are reported in a
   toast and stay selected. Auto-refresh waits while anything is selected.
@@ -79,7 +91,7 @@ in the URL as `?groups=rows`):
 - **Rows** — no group tabs. Incidents stay in All/Acknowledged/High/Low (and their
   counters) but each group is shown as one collapsible row: name, "N incidents",
   pattern, highest urgency, newest age, assignee(s), and **Acknowledge N**,
-  **Resolve N**, **Edit**, **Ungroup**. Click the row to expand/collapse (remembered
+  **Resolve N**, **Reassign N**, **Edit**, **Ungroup**. Click the row to expand/collapse (remembered
   in the browser); its checkbox selects all members for the bottom bar.
 
 **Pages.** Under the table: "1–20 of 57", **Rows per page** (10 / 20 / 50, saved in the
@@ -125,7 +137,8 @@ their details/links, notes and the timeline. It is loaded on demand from
 for 15s. Cmd/Ctrl/middle-click on a row opens the incident in PagerDuty; `#incident=<ID>` in the
 URL opens the modal directly. Auto-refresh pauses while the modal is open. Next to
 **Open in PagerDuty** the modal has **Acknowledge** (becomes "Acked", the modal stays open
-and the table row updates) and **Resolve** (closes the modal, the row leaves the board).
+and the table row updates), **Resolve** (closes the modal, the row leaves the board) and
+**Reassign** (the modal reloads with the new assignment).
 
 ## Sign-in
 

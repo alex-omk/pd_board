@@ -42,6 +42,11 @@
   --btn-res-fg: #0f6b3b;
   --btn-res-icon: #0f6b3b;
   --btn-res-hover: #cdebd8;
+  --btn-re-bg: #e8f0fc;
+  --btn-re-border: #b9cff2;
+  --btn-re-fg: #1f5fbf;
+  --btn-re-icon: #1f5fbf;
+  --btn-re-hover: #d9e6fa;
 }
 
 /* Theme: the system's (Auto, no data-theme), or forced with data-theme on
@@ -90,6 +95,11 @@
     --btn-res-fg: #e6e9ed;
     --btn-res-icon: #5fd39b;
     --btn-res-hover: #171b21;
+    --btn-re-bg: transparent;
+    --btn-re-border: #3a424d;
+    --btn-re-fg: #e6e9ed;
+    --btn-re-icon: #7fadff;
+    --btn-re-hover: #171b21;
     --btn-hover-border: #8b949e;
   }
 }
@@ -137,6 +147,11 @@
   --btn-res-fg: #e6e9ed;
   --btn-res-icon: #5fd39b;
   --btn-res-hover: #171b21;
+  --btn-re-bg: transparent;
+  --btn-re-border: #3a424d;
+  --btn-re-fg: #e6e9ed;
+  --btn-re-icon: #7fadff;
+  --btn-re-hover: #171b21;
   --btn-hover-border: #8b949e;
 }
 :root[data-theme="light"] { color-scheme: light; }
@@ -533,6 +548,8 @@ code {
 .act .icon { color: var(--b-ic); }
 .act-ack { --b-bg: var(--btn-ack-bg); --b-bd: var(--btn-ack-border); --b-fg: var(--btn-ack-fg); --b-ic: var(--btn-ack-icon); --b-hv: var(--btn-ack-hover); }
 .act-resolve { --b-bg: var(--btn-res-bg); --b-bd: var(--btn-res-border); --b-fg: var(--btn-res-fg); --b-ic: var(--btn-res-icon); --b-hv: var(--btn-res-hover); }
+.act-reassign { --b-bg: var(--btn-re-bg); --b-bd: var(--btn-re-border); --b-fg: var(--btn-re-fg); --b-ic: var(--btn-re-icon); --b-hv: var(--btn-re-hover); }
+.act-reassign.open { border-color: var(--link); }
 .act:hover { border-color: var(--btn-hover-border, var(--b-bd)); background: var(--b-hv); }
 .act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .act-primary {
@@ -683,6 +700,7 @@ tr.row.leaving { opacity: 0; transition: opacity .2s; }
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  width: max-content; /* left: 50% would cap it at half the window */
   max-width: calc(100vw - 32px);
   padding: 8px 10px 8px 14px;
   border: 1px solid var(--act-border);
@@ -1038,3 +1056,15 @@ a.cal-arrow:hover { color: var(--text); background: var(--row-hover); }
 .af-btn .icon { width: 13px; height: 13px; }
 .af-none { margin: 6px 8px; font-size: 12px; }
 .af-empty td { padding: 18px 14px; text-align: center; }
+
+/* Reassign picker: placed by JS next to its button (in the modal it lives
+   in the dialog); the list reuses the team picker's styles. */
+.re-pop { position: fixed; top: 0; left: 0; width: 300px; cursor: default; font-weight: 400; }
+.re-mode { display: flex; margin-bottom: 8px; font-size: 12px; }
+.re-mode .seg-opt { flex: 1; justify-content: center; }
+.re-lbl { margin: 8px 8px 2px; color: var(--muted); font-size: 11px; }
+.re-note { margin: 6px 8px; font-size: 12px; }
+.re-list .tag + .tag { margin-left: 4px; }
+.re-foot { display: flex; justify-content: flex-end; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.re-go { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.re-go[disabled] { cursor: default; }

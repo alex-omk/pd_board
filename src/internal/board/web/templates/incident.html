@@ -22,6 +22,7 @@
     {{if eq .Status "acknowledged"}}<span class="acked">{{template "icon-check"}}Acked</span>
     {{else}}<button type="button" class="act act-ack modal-act" data-action="acknowledge" data-id="{{.ID}}">{{template "icon-check"}}<span class="act-label">Acknowledge</span></button>{{end}}
     <button type="button" class="act act-resolve modal-act" data-action="resolve" data-id="{{.ID}}">{{template "icon-circle-check"}}<span class="act-label">Resolve</span></button>
+    {{if .ReassignEnabled}}<button type="button" class="act act-reassign reassign-btn modal-reassign" data-id="{{.ID}}" data-assignees="{{range $i, $a := .AssigneeIDs}}{{if $i}} {{end}}{{$a}}{{end}}" aria-haspopup="dialog" aria-expanded="false">{{template "icon-user-share"}}<span class="act-label">Reassign</span></button>{{end}}
     {{end}}
   </div>
   <p class="inc-act-error" role="alert" hidden></p>

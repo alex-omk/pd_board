@@ -98,7 +98,7 @@ type headerView struct {
 }
 
 type assigneeView struct {
-	Name, URL string
+	ID, Name, URL string
 }
 
 type rowView struct {
@@ -157,27 +157,28 @@ func parseMode(q url.Values) string {
 }
 
 type pageData struct {
-	Tabs           []tabView
-	ActiveTab      string
-	ActiveLabel    string
-	Self           string // current page URL, used to come back after a form post
-	Headers        []headerView
-	ShowGroup      bool // Group button (regular tabs only)
-	ActionsEnabled bool // Acknowledge / Resolve buttons
-	GroupMode      string
-	ModeTabsURL    string
-	ModeRowsURL    string
-	Items          []itemView
-	Rows           []rowView // every incident row in display order (incl. group members)
-	Loading        bool
-	UpdatedAt      string
-	Err            string
-	ErrAt          string
-	RefreshSeconds int
-	TimeZone       string // zone the times are shown in
-	TZAuto         bool   // the zone is the browser's (Auto), not one the user picked
-	User           string // signed-in user's name; empty hides the header block
-	Theme          string // "light" or "dark" from the theme switch, "" = Auto
+	Tabs            []tabView
+	ActiveTab       string
+	ActiveLabel     string
+	Self            string // current page URL, used to come back after a form post
+	Headers         []headerView
+	ShowGroup       bool // Group button (regular tabs only)
+	ActionsEnabled  bool // Acknowledge / Resolve buttons
+	ReassignEnabled bool // Reassign buttons and their picker
+	GroupMode       string
+	ModeTabsURL     string
+	ModeRowsURL     string
+	Items           []itemView
+	Rows            []rowView // every incident row in display order (incl. group members)
+	Loading         bool
+	UpdatedAt       string
+	Err             string
+	ErrAt           string
+	RefreshSeconds  int
+	TimeZone        string // zone the times are shown in
+	TZAuto          bool   // the zone is the browser's (Auto), not one the user picked
+	User            string // signed-in user's name; empty hides the header block
+	Theme           string // "light" or "dark" from the theme switch, "" = Auto
 
 	// Pagination of Items.
 	Page, Pages, PageSize int
@@ -564,7 +565,7 @@ func newRow(inc pagerduty.Incident, loc *time.Location, now time.Time) rowView {
 		Age:        humanAge(now.Sub(inc.CreatedAt)),
 	}
 	for _, a := range inc.Assignments {
-		r.Assignees = append(r.Assignees, assigneeView{Name: a.Assignee.Summary, URL: a.Assignee.HTMLURL})
+		r.Assignees = append(r.Assignees, assigneeView{ID: a.Assignee.ID, Name: a.Assignee.Summary, URL: a.Assignee.HTMLURL})
 	}
 	return r
 }

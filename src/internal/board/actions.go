@@ -16,10 +16,12 @@ var ErrAlreadyResolved = errors.New("Incident is already resolved")
 type StatusClient interface {
 	GetIncident(ctx context.Context, id string) (pagerduty.Incident, error)
 	SetIncidentStatus(ctx context.Context, id, status string) (pagerduty.Incident, error)
+	ReassignIncident(ctx context.Context, id string, to pagerduty.Reassignment) (pagerduty.Incident, error)
 }
 
-// IncidentActions acknowledges and resolves incidents in PagerDuty and makes
-// the board reflect it right away instead of waiting for the next poll.
+// IncidentActions acknowledges, resolves and reassigns incidents in
+// PagerDuty and makes the board reflect it right away instead of waiting for
+// the next poll.
 type IncidentActions struct {
 	client  StatusClient
 	poller  *Poller
@@ -80,6 +82,29 @@ func (a *IncidentActions) Resolve(ctx context.Context, id string) (err error) {
 	a.log.Info("incident resolved", "id", id, "number", inc.IncidentNumber)
 	a.removeFromBoard(id)
 	return nil
+}
+
+// Reassign gives an incident to other people or to an escalation policy and
+// returns it as PagerDuty has it now. Like Acknowledge it reads the status
+// first: an incident resolved meanwhile is left alone and leaves the board.
+func (a *IncidentActions) Reassign(ctx context.Context, id string, to pagerduty.Reassignment) (inc pagerduty.Incident, err error) {
+	defer func() { countAction("reassign", err) }()
+	current, err := a.client.GetIncident(ctx, id)
+	if err != nil {
+		return pagerduty.Incident{}, err
+	}
+	if current.Status == pagerduty.StatusResolved {
+		a.log.Info("reassign skipped: incident already resolved", "id", id, "number", current.IncidentNumber)
+		a.removeFromBoard(id)
+		return current, ErrAlreadyResolved
+	}
+	inc, err = a.client.ReassignIncident(ctx, id, to)
+	if err != nil {
+		return pagerduty.Incident{}, err
+	}
+	a.log.Info("incident reassigned", "id", id, "number", inc.IncidentNumber, "users", to.UserIDs, "policy", to.PolicyID)
+	a.updateBoard(inc)
+	return inc, nil
 }
 
 func countAction(action string, err error) {

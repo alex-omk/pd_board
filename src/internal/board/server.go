@@ -52,11 +52,12 @@ type DetailsSource interface {
 	Get(ctx context.Context, id string) (Details, error)
 }
 
-// Actions changes incident status in PagerDuty; nil hides the Acknowledge
-// and Resolve buttons.
+// Actions changes incidents in PagerDuty; nil hides the Acknowledge, Resolve
+// and Reassign buttons.
 type Actions interface {
 	Acknowledge(ctx context.Context, id string) error
 	Resolve(ctx context.Context, id string) error
+	Reassign(ctx context.Context, id string, to pagerduty.Reassignment) (pagerduty.Incident, error)
 }
 
 // Settings are one signed-in user's own board settings: their groups and
@@ -91,7 +92,9 @@ type Deps struct {
 	OnCall *OnCallCache
 	// Teams feeds the team picker; nil shows every incident without a picker.
 	Teams *TeamsCache
-	Log   *slog.Logger
+	// People feeds the Reassign picker; nil (or no Actions) hides Reassign.
+	People *PeopleCache
+	Log    *slog.Logger
 	// UserName returns the signed-in user's display name; nil = no sign-in.
 	UserName func(*http.Request) string
 	// UserKey identifies the signed-in user (which teams they poll for).
@@ -153,6 +156,9 @@ var routes = []struct {
 	{"POST /incidents/bulk", func(s *Server) http.HandlerFunc { return s.handleBulk }},
 	{"POST /incidents/{id}/acknowledge", func(s *Server) http.HandlerFunc { return s.handleStatus("acknowledge") }},
 	{"POST /incidents/{id}/resolve", func(s *Server) http.HandlerFunc { return s.handleStatus("resolve") }},
+	{"POST /incidents/reassign", func(s *Server) http.HandlerFunc { return s.handleReassign }},
+	{"GET /reassign/options", func(s *Server) http.HandlerFunc { return s.handleReassignOptions }},
+	{"GET /reassign/search", func(s *Server) http.HandlerFunc { return s.handleReassignSearch }},
 	{"GET /groups/preview", func(s *Server) http.HandlerFunc { return s.handleGroupPreview }},
 	{"POST /groups", func(s *Server) http.HandlerFunc { return s.handleGroupCreate }},
 	{"POST /groups/{id}", func(s *Server) http.HandlerFunc { return s.handleGroupUpdate }},
@@ -260,6 +266,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		data.OnCallURL = "/oncall?" + oq.Encode()
 	}
 	data.ActionsEnabled = s.Actions != nil
+	data.ReassignEnabled = s.reassignEnabled()
 	if s.UserName != nil {
 		data.User = s.UserName(r)
 	}
@@ -662,6 +669,7 @@ func (s *Server) handleIncident(w http.ResponseWriter, r *http.Request) {
 	loc, _ := s.location(r, s.Settings(r))
 	v := buildIncidentView(d, loc, s.now())
 	v.ActionsEnabled = s.Actions != nil
+	v.ReassignEnabled = s.reassignEnabled()
 	s.render(w, http.StatusOK, "incident.html", v)
 }
 

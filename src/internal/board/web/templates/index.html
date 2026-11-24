@@ -103,6 +103,7 @@
     <span class="bulk-count"></span>
     <button type="button" class="act act-ack bulk-act" data-action="acknowledge">{{template "icon-check"}}<span class="act-label">Acknowledge</span> <span class="bulk-n"></span></button>
     <button type="button" class="act act-resolve bulk-act" data-action="resolve">{{template "icon-circle-check"}}<span class="act-label">Resolve</span> <span class="bulk-n"></span></button>
+    {{if .ReassignEnabled}}<button type="button" class="act act-reassign reassign-btn bulk-reassign" aria-haspopup="dialog" aria-expanded="false">{{template "icon-user-share"}}<span class="act-label">Reassign</span> <span class="bulk-n"></span></button>{{end}}
     <button type="button" class="bulk-clear">Clear</button>
   </div>
   {{end}}
@@ -135,6 +136,7 @@
             <button type="button" class="act act-ack group-act" data-action="acknowledge"{{if not .AckN}} disabled{{end}}>{{template "icon-check"}}<span class="act-label">Acknowledge</span> <span class="bulk-n">{{.AckN}}</span></button>
             <button type="button" class="act act-resolve group-act" data-action="resolve">{{template "icon-circle-check"}}<span class="act-label">Resolve</span> <span class="bulk-n">{{len .Members}}</span></button>
             {{end}}
+            {{if $.ReassignEnabled}}<button type="button" class="act act-reassign reassign-btn group-reassign" aria-haspopup="dialog" aria-expanded="false">{{template "icon-user-share"}}<span class="act-label">Reassign</span> <span class="bulk-n">{{len .Members}}</span></button>{{end}}
             <button type="button" class="act act-group group-edit" data-id="{{.ID}}" data-name="{{.Name}}" data-pattern="{{.Pattern}}" title="Edit group">{{template "icon-edit"}}Edit</button>
             <form method="post" action="/groups/{{.ID}}/delete" class="ungroup-form">
               <input type="hidden" name="back" value="{{$.Self}}">
@@ -202,7 +204,7 @@
   </div>
 </dialog>
 {{define "incident-row"}}{{$p := .Page}}{{with .Row}}
-      <tr class="row{{if .Parent}} child{{end}}" data-incident="{{.ID}}" data-status="{{.Status}}" data-urgency="{{.Urgency}}" data-group="{{.Group}}"{{if .Parent}} data-parent="{{.Parent}}" hidden{{end}}{{if .URL}} data-url="{{.URL}}"{{end}} tabindex="0" aria-label="Show details: {{.Title}}">
+      <tr class="row{{if .Parent}} child{{end}}" data-incident="{{.ID}}" data-status="{{.Status}}" data-urgency="{{.Urgency}}" data-group="{{.Group}}"{{if .Parent}} data-parent="{{.Parent}}" hidden{{end}}{{if .URL}} data-url="{{.URL}}"{{end}} data-assignees="{{range $i, $a := .Assignees}}{{if $i}} {{end}}{{$a.ID}}{{end}}" tabindex="0" aria-label="Show details: {{.Title}}">
         {{if $p.ActionsEnabled}}<td class="select"><label class="select-hit"><input type="checkbox" class="row-select" aria-label="Select #{{.Number}} {{.Title}}"></label></td>{{end}}
         <td><span class="urgency urgency-{{.Urgency}}">{{.Urgency}}</span></td>
         <td class="title">
@@ -221,6 +223,9 @@
               <input type="hidden" name="back" value="{{$p.Self}}">
               <button type="submit" class="act act-resolve">{{template "icon-circle-check"}}<span class="act-label">Resolve</span></button>
             </form>
+            {{end}}
+            {{if $p.ReassignEnabled}}
+            <button type="button" class="act act-reassign reassign-btn" aria-haspopup="dialog" aria-expanded="false">{{template "icon-user-share"}}<span class="act-label">Reassign</span></button>
             {{end}}
             {{if .GroupPattern}}
             <button type="button" class="act act-group group-btn" data-pattern="{{.GroupPattern}}" data-name="{{.GroupName}}" title="Group incidents with a similar title">{{template "icon-group"}}Group</button>
@@ -253,6 +258,21 @@
     </div>
   </form>
 </template>
+
+{{if .ReassignEnabled}}
+<template id="reassign-pop-tpl">
+  <div class="team-pop re-pop" role="dialog" aria-label="Reassign">
+    <span class="seg re-mode" role="group" aria-label="Reassign to">
+      <button type="button" class="seg-opt on" data-mode="people" aria-pressed="true">People</button>
+      <button type="button" class="seg-opt" data-mode="policy" aria-pressed="false">Escalation policy</button>
+    </span>
+    <label class="tz-search">{{template "icon-search"}}<input type="search" class="re-input" placeholder="Search people" autocomplete="off" spellcheck="false" aria-label="Search"></label>
+    <div class="team-list re-list"></div>
+    <div class="re-foot"><button type="button" class="act act-primary re-go" disabled>Reassign</button></div>
+    <p class="tz-error re-error" role="alert" hidden></p>
+  </div>
+</template>
+{{end}}
 
 {{define "oncall"}}
 <aside class="side" aria-label="On call">

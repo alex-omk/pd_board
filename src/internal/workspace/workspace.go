@@ -128,6 +128,7 @@ func (m *Manager) get(cred auth.PDCredential) (*entry, error) {
 		Settings:  m.opt.Settings,
 		OnCall:    oncall,
 		Teams:     teams,
+		People:    board.NewPeopleCache(client),
 		Location:  m.opt.Location,
 		Log:       log,
 		UserName: func(r *http.Request) string {

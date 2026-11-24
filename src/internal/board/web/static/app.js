@@ -17,6 +17,10 @@
   const refreshMs = Number(document.body.dataset.refresh || 30) * 1000;
   let refreshDue = false;
   let requestSeq = 0;
+  // Auto-refresh waits while the user is in the middle of something: the
+  // modal or a popup is open, or incidents are selected.
+  const busy = () => dialog.open || groupPop || tzPop || teamPop || afPop || rePop || selectedRows().length > 0;
+  const reloadIfDue = () => refreshDue && !busy() && location.reload();
 
   const escapeHTML = (s) =>
     s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -107,25 +111,56 @@
     return keys;
   }
 
-  // The row's Acknowledge button becomes "Acked" (no page reload). The
-  // incident moves from High/Low to Acknowledged: counters follow, and if
-  // the open tab no longer lists it, the row fades out.
-  function markAcked(tr) {
-    if (!tr || tr.dataset.status === "acknowledged") return;
+  // The row shows the incident's new status without a page reload: the
+  // Acknowledge button becomes "Acked", or back (PagerDuty triggers a
+  // reassigned incident again). The incident moves between High/Low and
+  // Acknowledged: counters follow, and if the open tab no longer lists it,
+  // the row fades out.
+  function setRowStatus(tr, status) {
+    if (!tr || !status || tr.dataset.status === status) return;
     const before = rowTabs(tr);
     const form = tr.querySelector("form.ack-form");
-    if (form) {
-      const acked = document.createElement("span");
-      acked.className = "acked";
-      acked.innerHTML = form.querySelector("svg").outerHTML + "Acked";
-      form.replaceWith(acked);
+    const acked = tr.querySelector(".row-actions .acked");
+    if (status === "acknowledged" && form) {
+      const span = document.createElement("span");
+      span.className = "acked";
+      span.innerHTML = form.querySelector("svg").outerHTML + "Acked";
+      form.replaceWith(span);
+    } else if (status !== "acknowledged" && acked) {
+      const f = document.createElement("form");
+      f.method = "post";
+      f.action = "/incidents/" + encodeURIComponent(tr.dataset.incident) + "/acknowledge";
+      f.className = "ack-form";
+      f.innerHTML = '<input type="hidden" name="back"><button type="submit" class="act act-ack">' +
+        acked.querySelector("svg").outerHTML + '<span class="act-label">Acknowledge</span></button>';
+      f.elements.back.value = location.pathname + location.search;
+      acked.replaceWith(f);
     }
-    tr.dataset.status = "acknowledged";
+    tr.dataset.status = status;
     const after = rowTabs(tr);
     before.filter((k) => !after.includes(k)).forEach((k) => bumpCount(k, -1));
     after.filter((k) => !before.includes(k)).forEach((k) => bumpCount(k, 1));
     if (!after.includes(document.body.dataset.tab)) leaveView(tr);
     else refreshGroupRow(tr.dataset.parent);
+  }
+  const markAcked = (tr) => setRowStatus(tr, "acknowledged");
+
+  // The "Assigned to" cell shows new assignees.
+  function setAssignees(tr, people) {
+    tr.dataset.assignees = people.map((p) => p.id).join(" ");
+    const td = tr.querySelector("td.assignees");
+    td.textContent = "";
+    for (const p of people) {
+      const s = document.createElement("span");
+      s.textContent = p.name;
+      td.append(s);
+    }
+    if (!people.length) {
+      const s = document.createElement("span");
+      s.className = "muted";
+      s.textContent = "Unassigned";
+      td.append(s);
+    }
   }
 
   // Rows mode: a group row's count and button numbers follow its members; it
@@ -147,6 +182,15 @@
       ackBtn.disabled = ackN === 0;
     }
     if (resolveBtn && !resolveBtn.classList.contains("busy")) resolveBtn.querySelector(".bulk-n").textContent = kids.length;
+    const reBtn = gr.querySelector(".group-reassign .bulk-n");
+    if (reBtn) reBtn.textContent = kids.length;
+    // The single assignee or "N people", as the server writes it.
+    const names = new Set(kids.flatMap((k) => [...k.querySelectorAll("td.assignees span:not(.muted)")].map((s) => s.textContent)));
+    const cell = gr.querySelector("td.assignees");
+    const s = document.createElement("span");
+    if (!names.size) s.className = "muted";
+    s.textContent = !names.size ? "Unassigned" : names.size === 1 ? [...names][0] : names.size + " people";
+    cell.replaceChildren(s);
   }
 
   // A resolved incident leaves the board (it shows open incidents only): the
@@ -289,7 +333,9 @@
       ackBtn.disabled = ackable === 0;
       resolveBtn.querySelector(".bulk-n").textContent = rows.length;
     }
-    if (rows.length === 0 && refreshDue && !dialog.open && !groupPop) location.reload();
+    const reN = bulkBar.querySelector(".bulk-reassign .bulk-n");
+    if (reN) reN.textContent = rows.length;
+    reloadIfDue();
   }
 
   document.addEventListener("change", (e) => {
@@ -450,7 +496,7 @@
     groupPop.remove();
     groupPop = null;
     groupPopOwner = null;
-    if (refreshDue && !dialog.open && !selectedRows().length) location.reload();
+    reloadIfDue();
   }
 
   async function previewGroup(form) {
@@ -538,6 +584,325 @@
     }
   });
 
+  // Reassign: a picker next to the Reassign button gives its incidents (one
+  // row, the selected rows, a group's rows or the incident in the modal) to
+  // the ticked people or to an escalation policy. Who is offered is loaded
+  // once per page; the search also asks PagerDuty for people outside the
+  // selected teams.
+  const reTpl = document.getElementById("reassign-pop-tpl");
+  let rePop = null;
+  let reOwner = null; // the button that opened it
+  let reBelow = null; // opens under the button (else above), chosen on open
+  let reOptions = null;
+  const rowOf = (id) => document.querySelector('tr.row[data-incident="' + CSS.escape(id) + '"]');
+  const assigneesOf = (el) => (el?.dataset.assignees || "").split(" ").filter(Boolean);
+
+  async function getJSON(url) {
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+    return data;
+  }
+
+  function loadReassignOptions() {
+    if (!reOptions) {
+      reOptions = getJSON("/reassign/options");
+      reOptions.catch(() => (reOptions = null)); // try again on the next open
+    }
+    return reOptions;
+  }
+
+  // The incidents a Reassign button acts on.
+  function reassignTargets(btn) {
+    if (btn.classList.contains("bulk-reassign")) return selectedRows().map((tr) => tr.dataset.incident);
+    const gr = btn.closest("tr.group-row");
+    if (gr) return [...document.querySelectorAll('tr.row[data-parent="' + gr.dataset.groupRow + '"]:not(.leaving)')].map((tr) => tr.dataset.incident);
+    if (btn.dataset.id) return [btn.dataset.id];
+    return [btn.closest("tr.row").dataset.incident];
+  }
+
+  function closeReassign() {
+    if (!rePop) return;
+    rePop.remove();
+    rePop = null;
+    reOwner.classList.remove("open");
+    reOwner.setAttribute("aria-expanded", "false");
+    reOwner = null;
+    reloadIfDue();
+  }
+
+  // Under the button, or above it when there's more room there (the bar at
+  // the bottom of the screen); the list shrinks to fit the window. Above,
+  // it grows upwards, so loading and searching don't move it off the button.
+  const reListMax = 320; // .team-list max-height
+  const reChrome = 140; // the picker without its list
+  function placeReassign() {
+    const r = reOwner.getBoundingClientRect();
+    const below = innerHeight - r.bottom;
+    if (reBelow === null) reBelow = below >= reListMax + reChrome || below >= r.top;
+    const room = (reBelow ? below : r.top) - 14;
+    rePop.querySelector(".re-list").style.maxHeight = Math.max(120, Math.min(reListMax, room - reChrome)) + "px";
+    rePop.style.top = reBelow ? r.bottom + 6 + "px" : "auto";
+    rePop.style.bottom = reBelow ? "auto" : innerHeight - r.top + 6 + "px";
+    rePop.style.left = Math.max(8, Math.min(r.left, innerWidth - rePop.offsetWidth - 8)) + "px";
+  }
+
+  function openReassign(btn) {
+    const again = reOwner === btn;
+    closeReassign();
+    if (again) return; // second click on the same button closes it
+    const ids = reassignTargets(btn);
+    if (!ids.length) return;
+    // People already assigned to every one of the incidents.
+    const sets = ids.map((id) => assigneesOf(btn.dataset.id === id ? btn : rowOf(id)));
+    const assigned = sets.reduce((a, s) => a.filter((x) => s.includes(x)));
+    const pop = reTpl.content.firstElementChild.cloneNode(true);
+    rePop = pop;
+    reOwner = btn;
+    reBelow = null;
+    // The modal sits above the page: its picker has to live in it.
+    (btn.closest("dialog") || document.body).append(pop);
+    btn.classList.add("open");
+    btn.setAttribute("aria-expanded", "true");
+
+    const list = pop.querySelector(".re-list");
+    const input = pop.querySelector(".re-input");
+    const go = pop.querySelector(".re-go");
+    const errBox = pop.querySelector(".re-error");
+    const st = { mode: "people", people: new Map(), policy: null, data: null, loadErr: "", found: [], searching: false };
+
+    const note = (text) => {
+      const p = document.createElement("p");
+      p.className = "muted re-note";
+      p.textContent = text;
+      list.append(p);
+    };
+    const item = (o, policy) => {
+      const l = document.createElement("label");
+      l.className = "team-opt team-item";
+      const box = document.createElement("input");
+      box.type = policy ? "radio" : "checkbox";
+      box.name = "re-pick";
+      box.value = o.id;
+      box.checked = policy ? st.policy?.id === o.id : st.people.has(o.id);
+      box.addEventListener("change", () => {
+        if (policy) st.policy = o;
+        else if (box.checked) st.people.set(o.id, o.name);
+        else st.people.delete(o.id);
+        updateGo();
+      });
+      const name = document.createElement("span");
+      name.className = "team-name";
+      name.textContent = o.name;
+      l.append(box, name);
+      for (const t of [o.tag, !policy && assigned.includes(o.id) ? "assigned" : ""]) {
+        if (!t) continue;
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = t;
+        l.append(tag);
+      }
+      list.append(l);
+    };
+
+    function render() {
+      list.textContent = "";
+      const q = input.value.trim().toLowerCase();
+      const hit = (o) => !q || o.name.toLowerCase().includes(q);
+      const d = st.data;
+      if (!d) return note(st.loadErr || "Loading…");
+      if (st.mode === "policy") {
+        if (d.policies_error) note(d.policies_error);
+        const ps = d.policies.filter(hit);
+        ps.forEach((o) => item(o, true));
+        if (!ps.length && !d.policies_error) note(q ? "No matching escalation policy" : "No escalation policies");
+        return;
+      }
+      if (d.people_error) note(d.people_error);
+      const listed = new Set();
+      const group = (label, items) => {
+        items = items.filter((o) => {
+          if (listed.has(o.id)) return false; // each person once
+          listed.add(o.id);
+          return true;
+        });
+        if (!items.length) return;
+        const h = document.createElement("div");
+        h.className = "re-lbl";
+        h.textContent = label;
+        list.append(h);
+        items.forEach((o) => item(o, false));
+      };
+      group("On call now", d.oncall.filter(hit));
+      group(d.people_label, d.people.filter(hit));
+      // People ticked from an earlier search stay in view, then this search.
+      const base = new Set([...d.oncall, ...d.people].map((o) => o.id));
+      const extra = [...st.people].filter(([id]) => !base.has(id)).map(([id, name]) => ({ id, name }));
+      group("Other people", [...extra, ...st.found.filter(hit)]);
+      if (!listed.size) note(st.searching ? "Searching…" : q ? "No matching people" : "No people");
+    }
+
+    function updateGo() {
+      const n = st.people.size;
+      let label = "";
+      if (st.mode === "policy") label = st.policy ? st.policy.name : "";
+      else label = n === 1 ? [...st.people.values()][0] : n > 1 ? n + " people" : "";
+      go.textContent = label ? "Reassign to " + label : "Reassign";
+      go.dataset.to = label;
+      go.disabled = !label;
+    }
+
+    pop.querySelector(".re-mode").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-mode]");
+      if (!b || b.dataset.mode === st.mode) return;
+      st.mode = b.dataset.mode;
+      for (const x of pop.querySelectorAll(".re-mode button")) {
+        x.classList.toggle("on", x === b);
+        x.setAttribute("aria-pressed", String(x === b));
+      }
+      input.placeholder = st.mode === "policy" ? "Search policies" : "Search people";
+      render();
+      updateGo();
+      input.focus();
+    });
+
+    let searchTimer;
+    let searchSeq = 0;
+    input.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      const q = input.value.trim();
+      const seq = ++searchSeq;
+      st.searching = st.mode === "people" && q.length >= 2;
+      if (q.length < 2) st.found = [];
+      render();
+      if (!st.searching) return;
+      searchTimer = setTimeout(async () => {
+        let found = [];
+        try {
+          found = (await getJSON("/reassign/search?query=" + encodeURIComponent(q))).people || [];
+        } catch {}
+        if (seq !== searchSeq || pop !== rePop) return; // stale
+        st.found = found;
+        st.searching = false;
+        render();
+      }, 250);
+    });
+
+    go.addEventListener("click", async () => {
+      const body = new URLSearchParams();
+      ids.forEach((id) => body.append("id", id));
+      if (st.mode === "policy") body.set("policy", st.policy.id);
+      else st.people.forEach((_, id) => body.append("user", id));
+      const idle = go.textContent;
+      const to = go.dataset.to;
+      go.disabled = true;
+      go.textContent = "Reassigning…";
+      errBox.hidden = true;
+      let data;
+      try {
+        data = await postJSON("/incidents/reassign", body);
+      } catch (err) {
+        if (pop === rePop) {
+          go.disabled = false;
+          go.textContent = idle;
+          errBox.textContent = err.message || String(err);
+          errBox.hidden = false;
+        } else showToast(err.message || String(err), true);
+        return;
+      }
+      if (pop === rePop) closeReassign();
+      // Like the bulk Acknowledge/Resolve, the bar and group rows unselect what they did.
+      const unselect = btn.classList.contains("bulk-reassign") || !!btn.closest("tr.group-row");
+      applyReassign(data.results || [], to, btn.dataset.id, unselect);
+    });
+
+    render();
+    updateGo();
+    placeReassign();
+    input.focus();
+    loadReassignOptions().then(
+      (data) => {
+        st.data = data;
+        if (pop === rePop) render();
+      },
+      (err) => {
+        st.loadErr = "Couldn't load people: " + (err.message || String(err));
+        if (pop === rePop) render();
+      }
+    );
+  }
+
+  // Rows follow the results without a reload: new assignees and status;
+  // rows the "Assigned to" filter no longer shows leave the table. The
+  // modal shows the incident again with its new assignment.
+  function applyReassign(results, to, modalID, unselect) {
+    const failed = [];
+    const parents = new Set();
+    let done = 0;
+    let resolved = 0;
+    for (const r of results) {
+      if (r.error) {
+        failed.push(r);
+        continue;
+      }
+      const tr = rowOf(r.id);
+      if (tr) {
+        if (tr.dataset.parent) parents.add(tr.dataset.parent);
+        const cb = tr.querySelector("input.row-select");
+        if (cb && unselect) cb.checked = false;
+      }
+      if (r.note === "already resolved") {
+        resolved++;
+        removeResolved(tr);
+        continue;
+      }
+      done++;
+      if (!tr) continue;
+      if (r.hidden) {
+        removeResolved(tr); // same as resolved: it leaves this view
+        continue;
+      }
+      setAssignees(tr, r.assignees || []);
+      setRowStatus(tr, r.status);
+    }
+    parents.forEach(refreshGroupRow);
+    updateSelection();
+    const msg = failed.length
+      ? "Couldn't reassign " + failed.length + " of " + results.length + ": " + failed[0].error
+      : done
+        ? (done === 1 ? "Reassigned" : "Reassigned " + done + " incidents") + " to " + to + (resolved ? " · " + resolved + " already resolved" : "")
+        : resolved + " already resolved in PagerDuty";
+    if (modalID && dialog.open) {
+      if (failed.length) {
+        const errBox = body.querySelector(".inc-act-error");
+        if (errBox) {
+          errBox.textContent = msg;
+          errBox.hidden = false;
+        }
+        return;
+      }
+      openIncident(modalID);
+    }
+    showToast(msg, failed.length > 0);
+  }
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("button.reassign-btn");
+    if (btn) return openReassign(btn);
+    if (rePop && outside(e, rePop)) closeReassign();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !rePop) return;
+    const owner = reOwner;
+    if (dialog.contains(rePop)) e.preventDefault(); // close the picker, not the modal
+    closeReassign();
+    owner.focus();
+  });
+
+  window.addEventListener("resize", () => rePop && placeReassign());
+  document.addEventListener("scroll", () => rePop && placeReassign(), true);
+
   // Click on the backdrop closes the modal.
   dialog.addEventListener("click", (e) => {
     if (e.target === dialog && (!pressTarget || pressTarget === dialog)) dialog.close();
@@ -546,7 +911,8 @@
   dialog.addEventListener("close", () => {
     requestSeq++;
     history.replaceState(null, "", location.pathname + location.search);
-    if (refreshDue && !groupPop && !selectedRows().length) location.reload();
+    if (rePop && dialog.contains(rePop)) closeReassign();
+    reloadIfDue();
   });
 
   // Teams: every click applies at once (the page reloads with the new teams
@@ -584,7 +950,7 @@
     teamPop = null;
     teamBtn.classList.remove("open");
     teamBtn.setAttribute("aria-expanded", "false");
-    if (refreshDue && !dialog.open && !groupPop && !selectedRows().length) location.reload();
+    reloadIfDue();
   }
 
   function openTeams(search) {
@@ -673,7 +1039,7 @@
     afPop = null;
     afBtn.classList.remove("open");
     afBtn.setAttribute("aria-expanded", "false");
-    if (refreshDue && !dialog.open && !groupPop && !selectedRows().length) location.reload();
+    reloadIfDue();
   }
 
   // The list hangs under the funnel, right-aligned with it. It lives in
@@ -791,7 +1157,7 @@
     tzPop = null;
     tzBtn.classList.remove("open");
     tzBtn.setAttribute("aria-expanded", "false");
-    if (refreshDue && !dialog.open && !groupPop && !selectedRows().length) location.reload();
+    reloadIfDue();
   }
 
   function renderTZ(filter) {
@@ -878,11 +1244,9 @@
     }
   });
 
-  // Auto-refresh waits while the modal or a popup is open or incidents are
-  // selected.
   setTimeout(() => {
-    if (dialog.open || groupPop || tzPop || teamPop || afPop || selectedRows().length) refreshDue = true;
-    else location.reload();
+    refreshDue = true;
+    reloadIfDue();
   }, refreshMs);
 
   const m = location.hash.match(/^#incident=([A-Za-z0-9]+)$/);

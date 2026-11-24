@@ -292,6 +292,11 @@ func (f *fakeActions) Resolve(_ context.Context, id string) error {
 	return f.err
 }
 
+func (f *fakeActions) Reassign(_ context.Context, id string, _ pagerduty.Reassignment) (pagerduty.Incident, error) {
+	f.ids = append(f.ids, "reassign:"+id)
+	return pagerduty.Incident{ID: id}, f.err
+}
+
 func TestAcknowledge(t *testing.T) {
 	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
 	acker := &fakeActions{}
@@ -568,6 +573,10 @@ func (f *bulkFakeActions) Resolve(_ context.Context, id string) error {
 	f.calls = append(f.calls, "resolve:"+id)
 	f.mu.Unlock()
 	return nil
+}
+
+func (f *bulkFakeActions) Reassign(context.Context, string, pagerduty.Reassignment) (pagerduty.Incident, error) {
+	return pagerduty.Incident{}, errors.New("not used")
 }
 
 func TestBulk(t *testing.T) {

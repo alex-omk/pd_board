@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,16 @@ import (
 type fakeStatusClient struct {
 	status string // current status in PagerDuty
 	puts   []string
+}
+
+func (f *fakeStatusClient) ReassignIncident(_ context.Context, id string, to pagerduty.Reassignment) (pagerduty.Incident, error) {
+	f.puts = append(f.puts, "reassign:"+strings.Join(to.UserIDs, ",")+to.PolicyID)
+	f.status = pagerduty.StatusTriggered
+	var as []pagerduty.Assignment
+	for _, u := range to.UserIDs {
+		as = append(as, pagerduty.Assignment{Assignee: pagerduty.Reference{ID: u, Summary: "name of " + u}})
+	}
+	return pagerduty.Incident{ID: id, Status: f.status, Assignments: as}, nil
 }
 
 func (f *fakeStatusClient) GetIncident(_ context.Context, id string) (pagerduty.Incident, error) {
@@ -82,5 +93,35 @@ func TestResolve(t *testing.T) {
 	a, p := newTestActions(c)
 	if err := a.Resolve(t.Context(), "A"); err != nil || len(c.puts) != 0 || has(p, "A") {
 		t.Fatalf("already resolved: err=%v puts=%v", err, c.puts)
+	}
+}
+
+func TestReassign(t *testing.T) {
+	assignee := func(p *Poller, id string) string {
+		for _, inc := range p.Snapshot().Incidents {
+			if inc.ID == id && len(inc.Assignments) > 0 {
+				return inc.Assignments[0].Assignee.ID
+			}
+		}
+		return ""
+	}
+	// Acknowledged: reassigned; the board shows the new assignee at once.
+	c := &fakeStatusClient{status: pagerduty.StatusAcknowledged}
+	a, p := newTestActions(c)
+	inc, err := a.Reassign(t.Context(), "A", pagerduty.Reassignment{UserIDs: []string{"U7"}})
+	if err != nil || inc.Status != pagerduty.StatusTriggered || len(c.puts) != 1 || c.puts[0] != "reassign:U7" || assignee(p, "A") != "U7" {
+		t.Fatalf("reassign: inc=%+v err=%v puts=%v", inc, err, c.puts)
+	}
+
+	// Resolved meanwhile: no PUT, the incident leaves the board.
+	c = &fakeStatusClient{status: pagerduty.StatusResolved}
+	a, p = newTestActions(c)
+	if _, err := a.Reassign(t.Context(), "A", pagerduty.Reassignment{PolicyID: "EP1"}); !errors.Is(err, ErrAlreadyResolved) || len(c.puts) != 0 {
+		t.Fatalf("resolved: err=%v puts=%v", err, c.puts)
+	}
+	for _, inc := range p.Snapshot().Incidents {
+		if inc.ID == "A" {
+			t.Error("a resolved incident must leave the board")
+		}
 	}
 }

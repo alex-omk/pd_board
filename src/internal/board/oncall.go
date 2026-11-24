@@ -68,11 +68,26 @@ func NewOnCallCache(f OnCallFetcher, log *slog.Logger) *OnCallCache {
 // Sources lists what the sidebar can show for the teams (nil = all),
 // schedules first. cachedOnly: errNotCached instead of asking PagerDuty.
 func (c *OnCallCache) Sources(ctx context.Context, teamIDs []string, cachedOnly bool) ([]onCallSource, error) {
-	ids := slices.Clone(teamIDs)
-	slices.Sort(ids)
-	return c.sources.get(ctx, strings.Join(ids, ","), cachedOnly, func(ctx context.Context) ([]onCallSource, error) {
+	return c.sources.get(ctx, teamKey(teamIDs), cachedOnly, func(ctx context.Context) ([]onCallSource, error) {
 		return c.findSources(ctx, teamIDs)
 	})
+}
+
+// teamKey is a cache key for a set of teams ("" = all).
+func teamKey(teamIDs []string) string {
+	ids := slices.Clone(teamIDs)
+	slices.Sort(ids)
+	return strings.Join(ids, ",")
+}
+
+// pickSource is the source the user chose in the sidebar, else the first.
+func pickSource(sources []onCallSource, want string) onCallSource {
+	for _, sc := range sources {
+		if sc.ID == want {
+			return sc
+		}
+	}
+	return sources[0]
 }
 
 // findSources looks for the team's on-call:
@@ -275,6 +290,41 @@ func lowestLevel(ocs []pagerduty.OnCall) []pagerduty.OnCall {
 	return out
 }
 
+// nowSpan is the range of the "now" on-calls: from now to nextWindow ahead
+// (enough to find who is next).
+func (s *Server) nowSpan() (time.Time, time.Time) {
+	t := s.now()
+	return t, t.Add(nextWindow)
+}
+
+// onCallNow picks from a source's on-calls who is on call now (once per
+// person and level, lowest level first) and who is next on the lowest level.
+func onCallNow(upcoming []pagerduty.OnCall, now time.Time) (cur []pagerduty.OnCall, next *pagerduty.OnCall) {
+	seen := map[string]bool{}
+	for _, o := range upcoming {
+		key := o.User.ID + "|" + strconv.Itoa(o.EscalationLevel)
+		if !covers(o, now, now.Add(time.Second)) || seen[key] {
+			continue
+		}
+		seen[key] = true
+		cur = append(cur, o)
+	}
+	slices.SortStableFunc(cur, func(a, b pagerduty.OnCall) int { return a.EscalationLevel - b.EscalationLevel })
+	low := lowestLevel(upcoming)
+	slices.SortFunc(low, func(a, b pagerduty.OnCall) int {
+		if a.Start == nil || b.Start == nil {
+			return 0
+		}
+		return a.Start.Compare(*b.Start)
+	})
+	for i := range low {
+		if low[i].Start != nil && low[i].Start.After(now) {
+			return cur, &low[i]
+		}
+	}
+	return cur, nil
+}
+
 func onCallError(err error) string {
 	var apiErr *pagerduty.APIError
 	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusForbidden || apiErr.StatusCode == http.StatusUnauthorized) {
@@ -317,12 +367,7 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 		return v, true
 	}
 	want, _ := st.OnCallSchedule()
-	sel := schedules[0]
-	for _, sc := range schedules {
-		if sc.ID == want {
-			sel = sc
-		}
-	}
+	sel := pickSource(schedules, want)
 
 	// Month shown: ?cal=2026-11, else the current one.
 	cur := now.In(loc)
@@ -357,10 +402,7 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 				func() (time.Time, time.Time) { return first, next })
 		})
 	}
-	upcoming, err = s.OnCall.OnCalls(ctx, sel, "now", cachedOnly, func() (time.Time, time.Time) {
-		t := s.now()
-		return t, t.Add(nextWindow)
-	})
+	upcoming, err = s.OnCall.OnCalls(ctx, sel, "now", cachedOnly, s.nowSpan)
 	wg.Wait()
 	if errors.Is(err, errNotCached) || errors.Is(monthErr, errNotCached) {
 		return nil, false
@@ -370,33 +412,17 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 		v.Error = onCallError(err)
 		return v, true
 	}
-	seen := map[string]bool{}
-	for _, o := range upcoming {
-		key := o.User.ID + "|" + strconv.Itoa(o.EscalationLevel)
-		if !covers(o, now, now.Add(time.Second)) || seen[key] {
-			continue
-		}
-		seen[key] = true
+	onNow, onNext := onCallNow(upcoming, now)
+	for _, o := range onNow {
 		p := onCallPerson{Name: o.User.Summary, Initials: initials(o.User.Summary), Color: colorOf(o.User.ID), Level: o.EscalationLevel}
 		if o.End != nil {
 			p.Until, p.In = shortTime(*o.End, now, loc), humanIn(o.End.Sub(now))
 		}
 		v.Now = append(v.Now, p)
 	}
-	slices.SortFunc(v.Now, func(a, b onCallPerson) int { return a.Level - b.Level })
-	low := lowestLevel(upcoming)
-	slices.SortFunc(low, func(a, b pagerduty.OnCall) int {
-		if a.Start == nil || b.Start == nil {
-			return 0
-		}
-		return a.Start.Compare(*b.Start)
-	})
-	for _, o := range low {
-		if o.Start != nil && o.Start.After(now) {
-			v.Next = &onCallPerson{Name: o.User.Summary, Initials: initials(o.User.Summary), Color: colorOf(o.User.ID),
-				Level: o.EscalationLevel, From: shortTime(*o.Start, now, loc)}
-			break
-		}
+	if o := onNext; o != nil {
+		v.Next = &onCallPerson{Name: o.User.Summary, Initials: initials(o.User.Summary), Color: colorOf(o.User.ID),
+			Level: o.EscalationLevel, From: shortTime(*o.Start, now, loc)}
 	}
 
 	// Calendar: the month's shifts, lowest level only.
