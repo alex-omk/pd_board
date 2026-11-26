@@ -221,6 +221,36 @@ func TestTeamsSetting(t *testing.T) {
 	}
 }
 
+func TestTabOrderSetting(t *testing.T) {
+	db, _ := Open("")
+	defer db.Close()
+	p := db.For("local:oncall", "oncall")
+	if v, err := p.TabOrder(); v != nil || err != nil {
+		t.Fatalf("default = %v, %v", v, err)
+	}
+	want := []string{"high", "all", "g-4a1ae4aa", "acknowledged", "low"}
+	if err := p.SetTabOrder(want); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.TabOrder(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("tab order = %v", got)
+	}
+	if got, _ := db.For("local:other", "").TabOrder(); got != nil {
+		t.Error("another user keeps the default order")
+	}
+	for _, bad := range [][]string{{"all", ""}, {"a,b"}, {"x y"}, make([]string, maxTabKeys+1)} {
+		if err := p.SetTabOrder(bad); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
+	if err := p.SetTabOrder(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.TabOrder(); got != nil {
+		t.Errorf("cleared order = %v", got)
+	}
+}
+
 func TestAssigneesSetting(t *testing.T) {
 	db, _ := Open("")
 	defer db.Close()

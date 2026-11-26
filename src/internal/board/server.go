@@ -80,6 +80,8 @@ type Settings interface {
 	SetTeams(v string) error
 	Assignees() (string, error) // "Assigned to" filter (see assignees.go), "" = everyone
 	SetAssignees(v string) error
+	TabOrder() ([]string, error) // tab keys in the order the user dragged them, nil = default
+	SetTabOrder(keys []string) error
 }
 
 type Deps struct {
@@ -168,6 +170,7 @@ var routes = []struct {
 	{"POST /settings/timezone", func(s *Server) http.HandlerFunc { return s.handleTimeZone }},
 	{"POST /settings/teams", func(s *Server) http.HandlerFunc { return s.handleTeams }},
 	{"POST /settings/assignees", func(s *Server) http.HandlerFunc { return s.handleAssignees }},
+	{"POST /settings/tabs", func(s *Server) http.HandlerFunc { return s.handleTabOrder }},
 	{"GET /oncall", func(s *Server) http.HandlerFunc { return s.handleOnCall }},
 }
 
@@ -251,6 +254,11 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	af := s.loadAssigneeFilter(st)
 	af.me = s.meID(r.Context()) // cached by the team lookups above
 	data := buildPage(forTeams(s.Snapshots.Snapshot(), sel.IDs), gl, q, af, s.Snapshots.Interval(), loc, s.now())
+	if order, err := st.TabOrder(); err != nil {
+		s.Log.Error("load tab order", "err", err)
+	} else {
+		data.Tabs = inOrder(data.Tabs, func(t tabView) string { return t.Key }, order)
+	}
 	data.TeamPicker = picker
 	data.TZAuto = auto
 	// The sidebar comes inline when everything it needs is cached (so the
@@ -476,6 +484,29 @@ func (s *Server) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	key, dir := parseSort(q)
 	http.Redirect(w, r, pageURL(cmp.Or(q.Get("tab"), regularTabs[0].key), key, dir, parseMode(q)), http.StatusSeeOther)
+}
+
+// handleTabOrder saves the order the user dragged the tabs into. The page
+// sends the tabs it has (order=all,high,g-…); the others keep their places.
+func (s *Server) handleTabOrder(w http.ResponseWriter, r *http.Request) {
+	st := s.Settings(r)
+	gl, err := st.All()
+	if err != nil {
+		s.Log.Error("load groups", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't load your groups"})
+		return
+	}
+	saved, err := st.TabOrder()
+	if err != nil {
+		s.Log.Error("load tab order", "err", err)
+	}
+	all := tabKeys(gl, saved)
+	if err := st.SetTabOrder(newTabOrder(all, strings.Split(r.FormValue("order"), ","))); err != nil {
+		s.Log.Error("save tab order", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't save the tab order"})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleRefresh fetches incidents from PagerDuty right now. JS callers get

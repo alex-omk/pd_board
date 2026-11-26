@@ -88,7 +88,7 @@ Under each title there are row actions:
   tab edits the group's pattern and name (same form, **Save**); **×** deletes the group.
 
 **Groups are personal.** Every user has their own groups, their own Tabs | Rows
-choice, time zone, rows per page, on-call schedule, teams and "Assigned to" filter; nobody sees or changes anyone else's, and a new user starts with none. They are
+choice, tab order, time zone, rows per page, on-call schedule, teams and "Assigned to" filter; nobody sees or changes anyone else's, and a new user starts with none. They are
 stored per user in SQLite (`DB_FILE`, `/data/pdboard.db` in the image, on the
 `pdboard-data` volume). A user is identified per sign-in method: `local:<username>`,
 `oidc:<sub>` or `pagerduty:<PagerDuty user ID>`, so the same person signing in with
@@ -108,6 +108,11 @@ in the URL as `?groups=rows`):
   pattern, highest urgency, newest age, assignee(s), and **Acknowledge N**,
   **Resolve N**, **Snooze N**, **Reassign N**, **Edit**, **Ungroup**. Click the row to expand/collapse (remembered
   in the browser); its checkbox selects all members for the bottom bar.
+
+**Tab order.** Drag a tab (group tabs too) to another place to build your own order;
+the tabs move while you drag, dropping saves the order in your profile, Escape puts it
+back. A new group's tab is added at the end. A hidden (empty) group tab keeps its place
+and comes back there; Rows mode shows the regular tabs in the same order.
 
 **Pages.** Under the table: "1–20 of 57", **Rows per page** (10 / 20 / 50, saved in the
 user's profile, default 20) and page links (`?page=2`). In Rows mode a group with its

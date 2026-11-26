@@ -64,8 +64,8 @@
 <nav class="tabs" aria-label="Incident tabs">
   {{range .Tabs}}
   {{if .GroupID}}
-  <span class="tab-group{{if .Active}} active{{end}}">
-    <a href="{{.URL}}" class="tab tab-{{.Key}}{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}} title="Pattern: {{.Pattern}}">
+  <span class="tab-group{{if .Active}} active{{end}}" data-tab-key="{{.Key}}" draggable="true">
+    <a href="{{.URL}}" class="tab tab-{{.Key}}{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}} title="Pattern: {{.Pattern}}" draggable="false">
       {{.Label}} <span class="count{{if .HighN}} has-high{{end}}" data-high="{{.HighN}}">{{.Count}}</span>
     </a>
     <button type="button" class="tab-x group-edit" data-id="{{.GroupID}}" data-name="{{.Label}}" data-pattern="{{.Pattern}}" title="Edit group" aria-label="Edit group {{.Label}}">{{template "icon-edit"}}</button>
@@ -75,7 +75,7 @@
     </form>
   </span>
   {{else}}
-  <a href="{{.URL}}" class="tab tab-{{.Key}}{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}}>
+  <a href="{{.URL}}" class="tab tab-{{.Key}}{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}} data-tab-key="{{.Key}}" draggable="true">
     {{.Label}} <span class="count">{{.Count}}</span>
   </a>
   {{end}}

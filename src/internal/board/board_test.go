@@ -188,6 +188,7 @@ type testSettings struct {
 	teams string
 
 	assignees string
+	tabOrder  []string
 }
 
 func newTestSettings() *testSettings { return &testSettings{memGroups: &memGroups{}, mode: modeTabs} }
@@ -215,6 +216,8 @@ func (s *testSettings) Teams() (string, error)            { return s.teams, nil 
 func (s *testSettings) SetTeams(v string) error           { s.teams = v; return nil }
 func (s *testSettings) Assignees() (string, error)        { return s.assignees, nil }
 func (s *testSettings) SetAssignees(v string) error       { s.assignees = v; return nil }
+func (s *testSettings) TabOrder() ([]string, error)       { return s.tabOrder, nil }
+func (s *testSettings) SetTabOrder(keys []string) error   { s.tabOrder = keys; return nil }
 func (s *testSettings) list() []groups.Group              { gl, _ := s.All(); return gl }
 func settingsOf(srv *Server) *testSettings                { return srv.Settings(nil).(*testSettings) }
 

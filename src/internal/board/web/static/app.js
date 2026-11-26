@@ -18,8 +18,9 @@
   let refreshDue = false;
   let requestSeq = 0;
   // Auto-refresh waits while the user is in the middle of something: the
-  // modal or a popup is open, or incidents are selected.
-  const busy = () => dialog.open || groupPop || tzPop || teamPop || afPop || rePop || szPop || selectedRows().length > 0;
+  // modal or a popup is open, incidents are selected or a tab is dragged.
+  const busy = () =>
+    dialog.open || groupPop || tzPop || teamPop || afPop || rePop || szPop || tabDrag || selectedRows().length > 0;
   const reloadIfDue = () => refreshDue && !busy() && location.reload();
 
   const escapeHTML = (s) =>
@@ -1459,6 +1460,56 @@
       tzBtn.focus();
     }
   });
+
+  // Tabs: drag one to another place to build your own order. The tabs move
+  // while you drag; dropping saves the order for you (Escape puts it back).
+  const tabBar = document.querySelector("nav.tabs");
+  let tabDrag = null; // the tab being dragged
+  let tabsBefore = [];
+  const tabItems = () => [...tabBar.querySelectorAll(":scope > [data-tab-key]")];
+  if (tabBar) {
+    tabBar.addEventListener("dragstart", (e) => {
+      const el = e.target.closest?.("[data-tab-key]");
+      if (!el) return;
+      tabDrag = el;
+      tabsBefore = tabItems();
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("application/x-pdboard-tab", el.dataset.tabKey);
+      // The tab itself under the pointer, not the browser's link label.
+      const r = el.getBoundingClientRect();
+      e.dataTransfer.setDragImage(el, e.clientX - r.left, e.clientY - r.top);
+      requestAnimationFrame(() => tabDrag === el && el.classList.add("dragging")); // after the image is taken
+    });
+    tabBar.addEventListener("dragover", (e) => {
+      const over = tabDrag && e.target.closest?.("[data-tab-key]");
+      if (!over || over === tabDrag) return;
+      const r = over.getBoundingClientRect();
+      if (e.clientX > r.left + r.width / 2) over.after(tabDrag);
+      else over.before(tabDrag);
+    });
+    tabBar.addEventListener("dragend", async (e) => {
+      if (!tabDrag) return;
+      tabDrag.classList.remove("dragging");
+      tabDrag = null;
+      if (e.dataTransfer.dropEffect === "none") tabBar.append(...tabsBefore); // cancelled
+      const order = tabItems();
+      if (order.every((el, i) => el === tabsBefore[i])) return reloadIfDue();
+      try {
+        await postJSON("/settings/tabs", new URLSearchParams({ order: order.map((el) => el.dataset.tabKey).join(",") }));
+      } catch (err) {
+        showToast("Couldn't save the tab order: " + (err.message || String(err)), true);
+      }
+      reloadIfDue();
+    });
+  }
+  // A dragged tab can be dropped anywhere: the browser must not open its link.
+  for (const type of ["dragover", "drop"]) {
+    document.addEventListener(type, (e) => {
+      if (!tabDrag) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+    });
+  }
 
   setTimeout(() => {
     refreshDue = true;

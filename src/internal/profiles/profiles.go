@@ -1,9 +1,9 @@
 // Package profiles keeps each user's board settings in SQLite: their own
-// incident groups, whether groups are shown as tabs or rows, and their time
-// zone. Nothing is
-// shared between users. A user is identified per sign-in method ("local:…",
-// "oidc:…", "pagerduty:…"), so the same person signing in two ways has two
-// profiles. No PagerDuty credentials are stored here.
+// incident groups, whether groups are shown as tabs or rows, the order of
+// the tabs, their time zone and so on. Nothing is shared between users. A
+// user is identified per sign-in method ("local:…", "oidc:…",
+// "pagerduty:…"), so the same person signing in two ways has two profiles.
+// No PagerDuty credentials are stored here.
 package profiles
 
 import (
@@ -64,6 +64,9 @@ var migrations = []string{
 	// The "Assigned to" filter: JSON [{"id","name"}] (the board's format),
 	// '' = everyone.
 	`ALTER TABLE profiles ADD COLUMN assignees TEXT NOT NULL DEFAULT '';`,
+	// The order the user dragged the tabs into: comma-separated tab keys
+	// ("all", "high", "g-<group id>"…), '' = the default order.
+	`ALTER TABLE profiles ADD COLUMN tab_order TEXT NOT NULL DEFAULT '';`,
 }
 
 type DB struct {
@@ -438,6 +441,38 @@ func (p *Profile) SetAssignees(v string) error {
 		return errors.New("assignee filter too long")
 	}
 	return p.setColumn("assignees", v)
+}
+
+var tabKeyRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// maxTabKeys caps the saved tab order: every group plus the regular tabs.
+const maxTabKeys = MaxGroups + 20
+
+// TabOrder is the order the user put the tabs in (tab keys), nil = default.
+func (p *Profile) TabOrder() ([]string, error) {
+	ctx, cancel := p.ctx()
+	defer cancel()
+	var v string
+	err := p.d.sql.QueryRowContext(ctx, `SELECT tab_order FROM profiles WHERE user_key = ?`, p.key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) || v == "" {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load settings: %w", err)
+	}
+	return strings.Split(v, ","), nil
+}
+
+func (p *Profile) SetTabOrder(keys []string) error {
+	if len(keys) > maxTabKeys {
+		return errors.New("too many tabs")
+	}
+	for _, k := range keys {
+		if !tabKeyRe.MatchString(k) {
+			return fmt.Errorf("invalid tab %q", k)
+		}
+	}
+	return p.setColumn("tab_order", strings.Join(keys, ","))
 }
 
 func (p *Profile) SetTeams(v string) error {

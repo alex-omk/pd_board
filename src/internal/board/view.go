@@ -57,6 +57,64 @@ func boardTabs(gl []groups.Group) []tabDef {
 	return out
 }
 
+// inOrder puts items in the user's tab order (keys); items it doesn't name,
+// such as a new group's tab, follow at the end in their default order.
+func inOrder[T any](items []T, key func(T) string, order []string) []T {
+	if len(order) == 0 {
+		return items
+	}
+	pos := make(map[string]int, len(order))
+	for i, k := range order {
+		if _, ok := pos[k]; !ok {
+			pos[k] = i
+		}
+	}
+	rank := func(it T) int {
+		if i, ok := pos[key(it)]; ok {
+			return i
+		}
+		return len(order)
+	}
+	out := slices.Clone(items)
+	slices.SortStableFunc(out, func(a, b T) int { return cmp.Compare(rank(a), rank(b)) })
+	return out
+}
+
+// tabKeys returns the keys of every tab, group tabs included, in the user's order.
+func tabKeys(gl []groups.Group, order []string) []string {
+	var keys []string
+	for _, t := range boardTabs(gl) {
+		keys = append(keys, t.key)
+	}
+	return inOrder(keys, func(k string) string { return k }, order)
+}
+
+// newTabOrder is the tab order to save after a drag: all is every tab key in
+// the current order, shown the tabs the page had, in their new order. Tabs
+// the page didn't have (an empty group's, group tabs in Rows mode) keep
+// their places; the shown ones fill the others. Unknown keys are dropped.
+func newTabOrder(all, shown []string) []string {
+	known := make(map[string]bool, len(all))
+	for _, k := range all {
+		known[k] = true
+	}
+	moved := make(map[string]bool, len(shown))
+	var next []string
+	for _, k := range shown {
+		if known[k] && !moved[k] {
+			moved[k] = true
+			next = append(next, k)
+		}
+	}
+	out := slices.Clone(all)
+	for i, k := range out {
+		if moved[k] {
+			out[i], next = next[0], next[1:]
+		}
+	}
+	return out
+}
+
 func incidentTitle(inc pagerduty.Incident) string {
 	if inc.Title != "" {
 		return inc.Title
