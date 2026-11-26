@@ -19,8 +19,9 @@
   <div class="inc-actions">
     {{if .URL}}<a class="btn" href="{{.URL}}" target="_blank" rel="noopener">Open in PagerDuty ↗</a>{{end}}
     {{if $act}}
-    {{if eq .Status "acknowledged"}}<span class="acked">{{template "icon-check"}}Acked</span>
+    {{if eq .Status "acknowledged"}}<span class="acked">{{template "icon-check"}}Acked{{template "until" .}}</span>
     {{else}}<button type="button" class="act act-ack modal-act" data-action="acknowledge" data-id="{{.ID}}">{{template "icon-check"}}<span class="act-label">Acknowledge</span></button>{{end}}
+    <button type="button" class="act act-snooze snooze-btn modal-snooze" data-id="{{.ID}}" aria-haspopup="menu" aria-expanded="false"{{if ne .Status "acknowledged"}} hidden{{end}}>{{template "icon-zzz"}}<span class="act-label">Snooze</span>{{template "icon-chevron-down"}}</button>
     <button type="button" class="act act-resolve modal-act" data-action="resolve" data-id="{{.ID}}">{{template "icon-circle-check"}}<span class="act-label">Resolve</span></button>
     {{if .ReassignEnabled}}<button type="button" class="act act-reassign reassign-btn modal-reassign" data-id="{{.ID}}" data-assignees="{{range $i, $a := .AssigneeIDs}}{{if $i}} {{end}}{{$a}}{{end}}" aria-haspopup="dialog" aria-expanded="false">{{template "icon-user-share"}}<span class="act-label">Reassign</span></button>{{end}}
     {{end}}

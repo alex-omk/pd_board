@@ -270,19 +270,38 @@ func (c *Client) ReassignIncident(ctx context.Context, id string, to Reassignmen
 	return c.updateIncident(ctx, id, fields)
 }
 
-// updateIncident changes the given fields of an incident. A user token (API
-// or OAuth) acts as its user; for OAuth tokens the user's email goes in From.
+// MaxSnooze is the longest snooze PagerDuty accepts.
+const MaxSnooze = 7 * 24 * time.Hour
+
+// SnoozeIncident keeps an acknowledged incident acknowledged for d (whole
+// seconds, up to MaxSnooze); then PagerDuty triggers it again. Sending it
+// twice just sets the timer again, so retries are safe.
+func (c *Client) SnoozeIncident(ctx context.Context, id string, d time.Duration) (Incident, error) {
+	var resp struct {
+		Incident Incident `json:"incident"`
+	}
+	in := map[string]int64{"duration": int64(d / time.Second)}
+	err := c.do(ctx, http.MethodPost, "/incidents/"+url.PathEscape(id)+"/snooze", nil, in, c.actingAs(), &resp)
+	return resp.Incident, err
+}
+
+// updateIncident changes the given fields of an incident.
 func (c *Client) updateIncident(ctx context.Context, id string, fields map[string]any) (Incident, error) {
 	fields["type"] = "incident_reference"
 	var resp struct {
 		Incident Incident `json:"incident"`
 	}
-	var extra http.Header
-	if c.email != "" { // OAuth: acting as the signed-in user
-		extra = http.Header{"From": {c.email}}
-	}
-	err := c.do(ctx, http.MethodPut, "/incidents/"+url.PathEscape(id), nil, map[string]any{"incident": fields}, extra, &resp)
+	err := c.do(ctx, http.MethodPut, "/incidents/"+url.PathEscape(id), nil, map[string]any{"incident": fields}, c.actingAs(), &resp)
 	return resp.Incident, err
+}
+
+// actingAs is the From header of changes. A user token (API or OAuth) acts
+// as its user; for OAuth tokens the user's email goes in From.
+func (c *Client) actingAs() http.Header {
+	if c.email != "" { // OAuth: acting as the signed-in user
+		return http.Header{"From": {c.email}}
+	}
+	return nil
 }
 
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {

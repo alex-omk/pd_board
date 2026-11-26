@@ -26,6 +26,12 @@ func (f *fakeStatusClient) ReassignIncident(_ context.Context, id string, to pag
 	return pagerduty.Incident{ID: id, Status: f.status, Assignments: as}, nil
 }
 
+func (f *fakeStatusClient) SnoozeIncident(_ context.Context, id string, d time.Duration) (pagerduty.Incident, error) {
+	f.puts = append(f.puts, "snooze:"+d.String())
+	at := time.Date(2026, 11, 26, 15, 30, 0, 0, time.UTC)
+	return pagerduty.Incident{ID: id, Status: f.status, PendingActions: []pagerduty.PendingAction{{Type: pagerduty.PendingUnacknowledge, At: at}}}, nil
+}
+
 func (f *fakeStatusClient) GetIncident(_ context.Context, id string) (pagerduty.Incident, error) {
 	return pagerduty.Incident{ID: id, Status: f.status}, nil
 }
@@ -117,6 +123,40 @@ func TestReassign(t *testing.T) {
 	c = &fakeStatusClient{status: pagerduty.StatusResolved}
 	a, p = newTestActions(c)
 	if _, err := a.Reassign(t.Context(), "A", pagerduty.Reassignment{PolicyID: "EP1"}); !errors.Is(err, ErrAlreadyResolved) || len(c.puts) != 0 {
+		t.Fatalf("resolved: err=%v puts=%v", err, c.puts)
+	}
+	for _, inc := range p.Snapshot().Incidents {
+		if inc.ID == "A" {
+			t.Error("a resolved incident must leave the board")
+		}
+	}
+}
+
+func TestSnooze(t *testing.T) {
+	// Acknowledged: snoozed; the board knows until when at once.
+	c := &fakeStatusClient{status: pagerduty.StatusAcknowledged}
+	a, p := newTestActions(c)
+	inc, err := a.Snooze(t.Context(), "A", 4*time.Hour)
+	if err != nil || len(c.puts) != 1 || c.puts[0] != "snooze:4h0m0s" || inc.TriggersAgainAt().IsZero() {
+		t.Fatalf("snooze: inc=%+v err=%v puts=%v", inc, err, c.puts)
+	}
+	for _, inc := range p.Snapshot().Incidents {
+		if inc.ID == "A" && inc.TriggersAgainAt().IsZero() {
+			t.Error("the board must show the snooze at once")
+		}
+	}
+
+	// Triggered: PagerDuty snoozes acknowledged incidents only.
+	c = &fakeStatusClient{status: pagerduty.StatusTriggered}
+	a, _ = newTestActions(c)
+	if inc, err := a.Snooze(t.Context(), "A", time.Hour); !errors.Is(err, ErrNotAcknowledged) || len(c.puts) != 0 || inc.Status != pagerduty.StatusTriggered {
+		t.Fatalf("triggered: inc=%+v err=%v puts=%v", inc, err, c.puts)
+	}
+
+	// Resolved meanwhile: left alone, it leaves the board.
+	c = &fakeStatusClient{status: pagerduty.StatusResolved}
+	a, p = newTestActions(c)
+	if _, err := a.Snooze(t.Context(), "A", time.Hour); !errors.Is(err, ErrAlreadyResolved) || len(c.puts) != 0 {
 		t.Fatalf("resolved: err=%v puts=%v", err, c.puts)
 	}
 	for _, inc := range p.Snapshot().Incidents {

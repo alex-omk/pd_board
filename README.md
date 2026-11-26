@@ -63,9 +63,19 @@ Under each title there are row actions:
   updates in place, and leaves the table if the "Assigned to" filter no longer shows
   it. Needs a credential with write access and the `users.read` and
   `escalation_policies.read` scopes for the lists.
+- **Snooze** (acknowledged incidents; PagerDuty snoozes nothing else) opens a menu next
+  to the button: **1 hour**, **4 hours**, **8 hours**, **24 hours**, or a number of
+  hours or days (up to 7 days); a choice applies at once. The call is
+  `POST /incidents/{id}/snooze` after reading the current status (a resolved incident
+  is not touched, a triggered one is refused). When the time is up PagerDuty triggers
+  the incident again. "Acked · until 15:30" shows when that happens, from the
+  incident's pending actions in PagerDuty, so it also shows a snooze set in PagerDuty
+  and the service's acknowledgement timeout. Reassigning cancels a snooze (PagerDuty).
+  Needs `incidents.write`, like Acknowledge.
 - **Multi-select**: checkboxes in the first column (the header one selects the whole
   tab). A bar floating at the bottom of the screen shows "N selected" with
-  **Acknowledge N** (only triggered ones count), **Resolve N** and **Reassign N**, plus Clear. Bulk
+  **Acknowledge N** (only triggered ones count), **Resolve N**, **Snooze N** (only
+  acknowledged ones count) and **Reassign N**, plus Clear. Bulk
   actions go through `POST /incidents/bulk` with the same per-incident checks
   (4 at a time, max 100 per request); rows update in place, failures are reported in a
   toast and stay selected. Auto-refresh waits while anything is selected.
@@ -95,7 +105,7 @@ in the URL as `?groups=rows`):
   counters) but each group is shown as one collapsible row: name, "N incidents" (red
   while the group has an open high incident),
   pattern, highest urgency, newest age, assignee(s), and **Acknowledge N**,
-  **Resolve N**, **Reassign N**, **Edit**, **Ungroup**. Click the row to expand/collapse (remembered
+  **Resolve N**, **Snooze N**, **Reassign N**, **Edit**, **Ungroup**. Click the row to expand/collapse (remembered
   in the browser); its checkbox selects all members for the bottom bar.
 
 **Pages.** Under the table: "1–20 of 57", **Rows per page** (10 / 20 / 50, saved in the
@@ -141,7 +151,8 @@ their details/links, notes and the timeline. It is loaded on demand from
 for 15s. Cmd/Ctrl/middle-click on a row opens the incident in PagerDuty; `#incident=<ID>` in the
 URL opens the modal directly. Auto-refresh pauses while the modal is open. Next to
 **Open in PagerDuty** the modal has **Acknowledge** (becomes "Acked", the modal stays open
-and the table row updates), **Resolve** (closes the modal, the row leaves the board) and
+and the table row updates), **Snooze** (acknowledged only; the modal reloads with the
+new time), **Resolve** (closes the modal, the row leaves the board) and
 **Reassign** (the modal reloads with the new assignment).
 
 ## Sign-in
@@ -305,7 +316,7 @@ or credential data.
 | `pdboard_http_requests_total`, `pdboard_http_request_duration_seconds` | `route` (mux pattern), `method`, `code` |
 | `pdboard_pagerduty_requests_total`, `pdboard_pagerduty_request_duration_seconds` | `op` (e.g. `GET /incidents/{id}`), `code` (`error` = no response) |
 | `pdboard_polls_total`, `pdboard_poll_duration_seconds` | `result` (`ok`, `error`) |
-| `pdboard_incident_actions_total` | `action` (`acknowledge`, `resolve`), `result` (`ok`, `already_resolved`, `error`) |
+| `pdboard_incident_actions_total` | `action` (`acknowledge`, `resolve`, `reassign`, `snooze`), `result` (`ok`, `already_resolved`, `not_acknowledged` (snooze), `error`) |
 | `pdboard_logins_total` | `method` (`local`, `oidc`, `pagerduty`, `api_key`), `result` (`ok`, `failed`, `blocked`) |
 | `pdboard_boards` | boards running in memory (one per PagerDuty credential in use) |
 | `pdboard_pd_credentials` | sessions holding a PagerDuty token or key in memory |

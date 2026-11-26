@@ -58,6 +58,7 @@ type Actions interface {
 	Acknowledge(ctx context.Context, id string) error
 	Resolve(ctx context.Context, id string) error
 	Reassign(ctx context.Context, id string, to pagerduty.Reassignment) (pagerduty.Incident, error)
+	Snooze(ctx context.Context, id string, d time.Duration) (pagerduty.Incident, error)
 }
 
 // Settings are one signed-in user's own board settings: their groups and
@@ -157,6 +158,7 @@ var routes = []struct {
 	{"POST /incidents/{id}/acknowledge", func(s *Server) http.HandlerFunc { return s.handleStatus("acknowledge") }},
 	{"POST /incidents/{id}/resolve", func(s *Server) http.HandlerFunc { return s.handleStatus("resolve") }},
 	{"POST /incidents/reassign", func(s *Server) http.HandlerFunc { return s.handleReassign }},
+	{"POST /incidents/snooze", func(s *Server) http.HandlerFunc { return s.handleSnooze }},
 	{"GET /reassign/options", func(s *Server) http.HandlerFunc { return s.handleReassignOptions }},
 	{"GET /reassign/search", func(s *Server) http.HandlerFunc { return s.handleReassignSearch }},
 	{"GET /groups/preview", func(s *Server) http.HandlerFunc { return s.handleGroupPreview }},
@@ -579,47 +581,28 @@ func (s *Server) handleBulk(w http.ResponseWriter, r *http.Request) {
 	case action != "acknowledge" && action != "resolve":
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown action"})
 		return
-	case len(ids) == 0:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No incidents selected"})
-		return
-	case len(ids) > maxBulk:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Select at most %d incidents at a time", maxBulk)})
+	}
+	if msg := checkIDs(ids); msg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
 		return
 	}
-	for _, id := range ids {
-		if !incidentIDRe.MatchString(id) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid incident ID"})
-			return
+
+	results := eachIncident(r.Context(), ids, func(ctx context.Context, id string) bulkResult {
+		res := bulkResult{ID: id}
+		var err error
+		if action == "resolve" {
+			err, res.Status = s.Actions.Resolve(ctx, id), pagerduty.StatusResolved
+		} else {
+			err, res.Status = s.Actions.Acknowledge(ctx, id), pagerduty.StatusAcknowledged
 		}
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-	defer cancel()
-	results := make([]bulkResult, len(ids))
-	sem := make(chan struct{}, 4) // a few at a time keeps us far from the rate limit
-	var wg sync.WaitGroup
-	for i, id := range ids {
-		wg.Go(func() {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			res := bulkResult{ID: id}
-			var err error
-			if action == "resolve" {
-				err, res.Status = s.Actions.Resolve(ctx, id), pagerduty.StatusResolved
-			} else {
-				err, res.Status = s.Actions.Acknowledge(ctx, id), pagerduty.StatusAcknowledged
-			}
-			switch {
-			case errors.Is(err, ErrAlreadyResolved):
-				res.Status, res.Note = pagerduty.StatusResolved, "already resolved"
-			case err != nil:
-				res.Status, res.Error = "", err.Error()
-			}
-			results[i] = res
-		})
-	}
-	wg.Wait()
-
+		switch {
+		case errors.Is(err, ErrAlreadyResolved):
+			res.Status, res.Note = pagerduty.StatusResolved, "already resolved"
+		case err != nil:
+			res.Status, res.Error = "", err.Error()
+		}
+		return res
+	})
 	failed := 0
 	for _, res := range results {
 		if res.Error != "" {
@@ -628,6 +611,41 @@ func (s *Server) handleBulk(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Log.Info("bulk "+action, "count", len(ids), "failed", failed)
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+// checkIDs checks the incidents of a bulk request: the error message, or "".
+func checkIDs(ids []string) string {
+	switch {
+	case len(ids) == 0:
+		return "No incidents selected"
+	case len(ids) > maxBulk:
+		return fmt.Sprintf("Select at most %d incidents at a time", maxBulk)
+	}
+	for _, id := range ids {
+		if !incidentIDRe.MatchString(id) {
+			return "Invalid incident ID"
+		}
+	}
+	return ""
+}
+
+// eachIncident runs do for every incident within 2 minutes, a few at a time
+// (far from the rate limit), and returns the results in the order of ids.
+func eachIncident[R any](ctx context.Context, ids []string, do func(ctx context.Context, id string) R) []R {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	results := make([]R, len(ids))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			results[i] = do(ctx, id)
+		})
+	}
+	wg.Wait()
+	return results
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

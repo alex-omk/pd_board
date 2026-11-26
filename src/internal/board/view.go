@@ -119,6 +119,9 @@ type rowView struct {
 	CreatedISO string
 	Age        string
 	Assignees  []assigneeView
+	// Until is when PagerDuty triggers an acknowledged incident again (a
+	// snooze or the acknowledgement timeout runs out); empty if never.
+	Until, UntilISO string
 	// Group is the group tab the incident belongs to, "" for the regular
 	// tabs. The page's JS uses it to adjust tab counters.
 	Group string
@@ -136,6 +139,7 @@ type groupRowView struct {
 	Latest            string // age of the newest member
 	Assigned          string // the single assignee, "N people" or ""
 	AckN              int    // members that can still be acknowledged
+	SnoozeN           int    // acknowledged members (they can be snoozed)
 	HasHigh           bool   // an open high member: "N incidents" turns red
 	Members           []rowView
 }
@@ -486,6 +490,8 @@ func summarizeGroup(gv *groupRowView, incidents []pagerduty.Incident, now time.T
 		member[m.ID] = true
 		if m.Status != pagerduty.StatusAcknowledged {
 			gv.AckN++
+		} else {
+			gv.SnoozeN++
 		}
 		for _, a := range m.Assignees {
 			if !people[a.Name] {
@@ -582,6 +588,9 @@ func newRow(inc pagerduty.Incident, loc *time.Location, now time.Time) rowView {
 	}
 	for _, a := range inc.Assignments {
 		r.Assignees = append(r.Assignees, assigneeView{ID: a.Assignee.ID, Name: a.Assignee.Summary, URL: a.Assignee.HTMLURL})
+	}
+	if at := inc.TriggersAgainAt(); !at.IsZero() {
+		r.Until, r.UntilISO = untilLabel(at, loc, now), at.Format(time.RFC3339)
 	}
 	return r
 }

@@ -213,6 +213,41 @@ func TestReassignIncident(t *testing.T) {
 	}
 }
 
+func TestSnoozeIncident(t *testing.T) {
+	var bodies, from []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/incidents/Q1/snooze" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		from = append(from, r.Header.Get("From"))
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"incident":{"id":"Q1","status":"acknowledged","pending_actions":[
+			{"type":"escalate","at":"2026-11-26T12:00:00Z"},
+			{"type":"unacknowledge","at":"2026-11-26T14:00:00Z"},
+			{"type":"unacknowledge","at":"2026-11-26T13:30:00Z"}]}}`))
+	}))
+	defer srv.Close()
+
+	u := NewUserClient(srv.URL, "user-at", "olena@example.com", srv.Client())
+	inc, err := u.SnoozeIncident(t.Context(), "Q1", 4*time.Hour)
+	if err != nil || inc.TriggersAgainAt() != time.Date(2026, 11, 26, 13, 30, 0, 0, time.UTC) {
+		t.Fatalf("inc = %+v (again at %v), err = %v", inc, inc.TriggersAgainAt(), err)
+	}
+	if _, err := NewClient(srv.URL, "k", srv.Client()).SnoozeIncident(t.Context(), "Q1", MaxSnooze); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(bodies, []string{`{"duration":14400}`, `{"duration":604800}`}) || !slices.Equal(from, []string{"olena@example.com", ""}) {
+		t.Errorf("bodies = %q, from = %q", bodies, from)
+	}
+	// Only an acknowledged incident goes back to triggered by itself.
+	inc.Status = StatusTriggered
+	if !inc.TriggersAgainAt().IsZero() {
+		t.Error("triggered: no time")
+	}
+}
+
 func TestUsers(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

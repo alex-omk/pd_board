@@ -74,6 +74,32 @@ type Incident struct {
 	Priority           *Priority         `json:"priority"`
 	AlertCounts        AlertCounts       `json:"alert_counts"`
 	IncidentType       *IncidentType     `json:"incident_type"`
+	PendingActions     []PendingAction   `json:"pending_actions"`
+}
+
+// PendingAction is what PagerDuty will do to an incident by itself, and when.
+type PendingAction struct {
+	Type string    `json:"type"` // PendingUnacknowledge, "escalate", "resolve", "urgency_change"
+	At   time.Time `json:"at"`
+}
+
+// PendingUnacknowledge: a snooze or the acknowledgement timeout runs out and
+// the incident is triggered again.
+const PendingUnacknowledge = "unacknowledge"
+
+// TriggersAgainAt is when an acknowledged incident goes back to triggered by
+// itself (zero if never).
+func (i Incident) TriggersAgainAt() time.Time {
+	var at time.Time
+	if i.Status != StatusAcknowledged {
+		return at
+	}
+	for _, p := range i.PendingActions {
+		if p.Type == PendingUnacknowledge && (at.IsZero() || p.At.Before(at)) {
+			at = p.At
+		}
+	}
+	return at
 }
 
 type Alert struct {

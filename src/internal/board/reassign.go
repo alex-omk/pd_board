@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	"pdboard/internal/pagerduty"
@@ -230,16 +229,15 @@ func (s *Server) handleReassign(w http.ResponseWriter, r *http.Request) {
 	}
 	ids, users, policy := r.PostForm["id"], r.PostForm["user"], r.PostForm.Get("policy")
 	fail := func(status int, msg string) { writeJSON(w, status, map[string]string{"error": msg}) }
-	switch {
-	case s.Actions == nil:
+	if s.Actions == nil {
 		fail(http.StatusNotImplemented, "Changing incidents is not available")
 		return
-	case len(ids) == 0:
-		fail(http.StatusBadRequest, "No incidents selected")
+	}
+	if msg := checkIDs(ids); msg != "" {
+		fail(http.StatusBadRequest, msg)
 		return
-	case len(ids) > maxBulk:
-		fail(http.StatusBadRequest, fmt.Sprintf("Select at most %d incidents at a time", maxBulk))
-		return
+	}
+	switch {
 	case (len(users) == 0) == (policy == ""):
 		fail(http.StatusBadRequest, "Choose people or an escalation policy")
 		return
@@ -262,43 +260,27 @@ func (s *Server) handleReassign(w http.ResponseWriter, r *http.Request) {
 			to.UserIDs = append(to.UserIDs, u)
 		}
 	}
-	for _, id := range ids {
-		if !incidentIDRe.MatchString(id) {
-			fail(http.StatusBadRequest, "Invalid incident ID")
-			return
-		}
-	}
 
 	af := s.loadAssigneeFilter(s.Settings(r))
 	af.me = s.meID(r.Context())
 	keepUsers, keepNone := af.users(), af.ticked(pickNone)
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-	defer cancel()
-	results := make([]reassignResult, len(ids))
-	sem := make(chan struct{}, 4) // a few at a time keeps us far from the rate limit
-	var wg sync.WaitGroup
-	for i, id := range ids {
-		wg.Go(func() {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			res := reassignResult{ID: id, Assignees: []reassignOption{}}
-			inc, err := s.Actions.Reassign(ctx, id, to)
-			switch {
-			case errors.Is(err, ErrAlreadyResolved):
-				res.Status, res.Note = pagerduty.StatusResolved, "already resolved"
-			case err != nil:
-				res.Error = err.Error()
-			default:
-				res.Status = inc.Status
-				for _, a := range inc.Assignments {
-					res.Assignees = append(res.Assignees, reassignOption{ID: a.Assignee.ID, Name: cmpOr(a.Assignee.Summary, a.Assignee.ID)})
-				}
-				res.Hidden = af.active() > 0 && !af.keep(keepUsers, keepNone, inc)
+	results := eachIncident(r.Context(), ids, func(ctx context.Context, id string) reassignResult {
+		res := reassignResult{ID: id, Assignees: []reassignOption{}}
+		inc, err := s.Actions.Reassign(ctx, id, to)
+		switch {
+		case errors.Is(err, ErrAlreadyResolved):
+			res.Status, res.Note = pagerduty.StatusResolved, "already resolved"
+		case err != nil:
+			res.Error = err.Error()
+		default:
+			res.Status = inc.Status
+			for _, a := range inc.Assignments {
+				res.Assignees = append(res.Assignees, reassignOption{ID: a.Assignee.ID, Name: cmpOr(a.Assignee.Summary, a.Assignee.ID)})
 			}
-			results[i] = res
-		})
-	}
-	wg.Wait()
+			res.Hidden = af.active() > 0 && !af.keep(keepUsers, keepNone, inc)
+		}
+		return res
+	})
 
 	failed := 0
 	for _, res := range results {

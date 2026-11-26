@@ -19,7 +19,7 @@
   let requestSeq = 0;
   // Auto-refresh waits while the user is in the middle of something: the
   // modal or a popup is open, or incidents are selected.
-  const busy = () => dialog.open || groupPop || tzPop || teamPop || afPop || rePop || selectedRows().length > 0;
+  const busy = () => dialog.open || groupPop || tzPop || teamPop || afPop || rePop || szPop || selectedRows().length > 0;
   const reloadIfDue = () => refreshDue && !busy() && location.reload();
 
   const escapeHTML = (s) =>
@@ -149,6 +149,8 @@
       f.elements.back.value = location.pathname + location.search;
       acked.replaceWith(f);
     }
+    const snooze = tr.querySelector(".snooze-btn");
+    if (snooze) snooze.hidden = status !== "acknowledged"; // PagerDuty snoozes acknowledged only
     tr.dataset.status = status;
     const after = rowTabs(tr);
     before.filter((k) => !after.includes(k)).forEach((k) => bumpCount(k, -1));
@@ -197,6 +199,11 @@
       ackBtn.disabled = ackN === 0;
     }
     if (resolveBtn && !resolveBtn.classList.contains("busy")) resolveBtn.querySelector(".bulk-n").textContent = kids.length;
+    const szBtn = gr.querySelector(".group-snooze");
+    if (szBtn) {
+      szBtn.querySelector(".bulk-n").textContent = kids.length - ackN;
+      szBtn.disabled = kids.length === ackN;
+    }
     const reBtn = gr.querySelector(".group-reassign .bulk-n");
     if (reBtn) reBtn.textContent = kids.length;
     // The single assignee or "N people", as the server writes it.
@@ -298,6 +305,8 @@
         acked.className = "acked";
         acked.innerHTML = btn.querySelector("svg").outerHTML + "Acked";
         btn.replaceWith(acked);
+        const snooze = body.querySelector(".modal-snooze");
+        if (snooze) snooze.hidden = false;
       }
       updateSelection();
     } catch (err) {
@@ -348,6 +357,10 @@
       ackBtn.disabled = ackable === 0;
       resolveBtn.querySelector(".bulk-n").textContent = rows.length;
     }
+    const snoozable = rows.length - ackable;
+    const szBtn = bulkBar.querySelector(".bulk-snooze");
+    szBtn.querySelector(".bulk-n").textContent = snoozable;
+    szBtn.disabled = snoozable === 0;
     const reN = bulkBar.querySelector(".bulk-reassign .bulk-n");
     if (reN) reN.textContent = rows.length;
     reloadIfDue();
@@ -627,13 +640,18 @@
     return reOptions;
   }
 
+  // The rows a Reassign or Snooze button acts on (none for the modal's).
+  function targetRows(btn, bulkClass) {
+    if (btn.classList.contains(bulkClass)) return selectedRows();
+    const gr = btn.closest("tr.group-row");
+    if (gr) return [...document.querySelectorAll('tr.row[data-parent="' + gr.dataset.groupRow + '"]:not(.leaving)')];
+    return btn.dataset.id ? [] : [btn.closest("tr.row")];
+  }
+
   // The incidents a Reassign button acts on.
   function reassignTargets(btn) {
-    if (btn.classList.contains("bulk-reassign")) return selectedRows().map((tr) => tr.dataset.incident);
-    const gr = btn.closest("tr.group-row");
-    if (gr) return [...document.querySelectorAll('tr.row[data-parent="' + gr.dataset.groupRow + '"]:not(.leaving)')].map((tr) => tr.dataset.incident);
     if (btn.dataset.id) return [btn.dataset.id];
-    return [btn.closest("tr.row").dataset.incident];
+    return targetRows(btn, "bulk-reassign").map((tr) => tr.dataset.incident);
   }
 
   function closeReassign() {
@@ -657,9 +675,15 @@
     if (reBelow === null) reBelow = below >= reListMax + reChrome || below >= r.top;
     const room = (reBelow ? below : r.top) - 14;
     rePop.querySelector(".re-list").style.maxHeight = Math.max(120, Math.min(reListMax, room - reChrome)) + "px";
-    rePop.style.top = reBelow ? r.bottom + 6 + "px" : "auto";
-    rePop.style.bottom = reBelow ? "auto" : innerHeight - r.top + 6 + "px";
-    rePop.style.left = Math.max(8, Math.min(r.left, innerWidth - rePop.offsetWidth - 8)) + "px";
+    placePop(rePop, reOwner, reBelow);
+  }
+
+  // A fixed popup under its button (below) or above it, growing upwards.
+  function placePop(pop, owner, below) {
+    const r = owner.getBoundingClientRect();
+    pop.style.top = below ? r.bottom + 6 + "px" : "auto";
+    pop.style.bottom = below ? "auto" : innerHeight - r.top + 6 + "px";
+    pop.style.left = Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8)) + "px";
   }
 
   function openReassign(btn) {
@@ -918,6 +942,173 @@
   window.addEventListener("resize", () => rePop && placeReassign());
   document.addEventListener("scroll", () => rePop && placeReassign(), true);
 
+  // Snooze: a menu next to the Snooze button keeps its acknowledged
+  // incidents (one row, the selected rows, a group's rows or the incident in
+  // the modal) acknowledged for a while; then PagerDuty triggers them again.
+  // PagerDuty snoozes acknowledged incidents only.
+  const szTpl = document.getElementById("snooze-pop-tpl");
+  const maxSnooze = 7 * 86400; // seconds
+  let szPop = null;
+  let szOwner = null;
+  let szBelow = true;
+
+  function closeSnooze() {
+    if (!szPop) return;
+    szPop.remove();
+    szPop = null;
+    szOwner.classList.remove("open");
+    szOwner.setAttribute("aria-expanded", "false");
+    szOwner = null;
+    reloadIfDue();
+  }
+
+  function openSnooze(btn) {
+    const again = szOwner === btn;
+    closeSnooze();
+    if (again || !szTpl) return; // second click on the same button closes it
+    const ids = btn.dataset.id
+      ? [btn.dataset.id]
+      : targetRows(btn, "bulk-snooze").filter((tr) => tr.dataset.status === "acknowledged").map((tr) => tr.dataset.incident);
+    if (!ids.length) return;
+    const pop = szTpl.content.firstElementChild.cloneNode(true);
+    szPop = pop;
+    szOwner = btn;
+    (btn.closest("dialog") || document.body).append(pop);
+    btn.classList.add("open");
+    btn.setAttribute("aria-expanded", "true");
+    const r = btn.getBoundingClientRect();
+    szBelow = innerHeight - r.bottom >= pop.offsetHeight + 14 || innerHeight - r.bottom >= r.top;
+    placePop(pop, btn, szBelow);
+
+    const errBox = pop.querySelector(".sz-error");
+    const n = pop.querySelector(".sz-n");
+    const unit = pop.querySelector(".sz-unit");
+    const controls = pop.querySelectorAll("button, input, select");
+    const fail = (msg) => {
+      errBox.textContent = msg;
+      errBox.hidden = false;
+    };
+    // Up to 7 days: 168 hours or 7 days.
+    const setMax = () => (n.max = maxSnooze / Number(unit.value));
+    unit.addEventListener("change", setMax);
+    n.addEventListener("input", () => (errBox.hidden = true));
+
+    async function snooze(seconds, item) {
+      const label = item.textContent;
+      controls.forEach((c) => (c.disabled = true));
+      item.textContent = "Snoozing…";
+      errBox.hidden = true;
+      const req = new URLSearchParams({ duration: seconds });
+      ids.forEach((id) => req.append("id", id));
+      let data;
+      try {
+        data = await postJSON("/incidents/snooze", req);
+      } catch (err) {
+        if (pop !== szPop) return showToast(err.message || String(err), true);
+        controls.forEach((c) => (c.disabled = false));
+        item.textContent = label;
+        return fail(err.message || String(err));
+      }
+      if (pop === szPop) closeSnooze();
+      // Like the bulk Acknowledge/Resolve, the bar and group rows unselect what they did.
+      const unselect = btn.classList.contains("bulk-snooze") || !!btn.closest("tr.group-row");
+      applySnooze(data.results || [], btn.dataset.id, unselect);
+    }
+
+    pop.addEventListener("click", (e) => {
+      const opt = e.target.closest("button.sz-opt");
+      if (opt) snooze(Number(opt.dataset.seconds), opt);
+    });
+    pop.querySelector(".sz-custom").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const seconds = Math.round(Number(n.value) * Number(unit.value));
+      if (!(seconds >= 1 && seconds <= maxSnooze)) return fail("Snooze for up to 7 days");
+      snooze(seconds, pop.querySelector(".sz-go"));
+    });
+    pop.querySelector(".sz-opt").focus();
+  }
+
+  // The "Acked" label shows until when (or nothing).
+  function setUntil(acked, label, iso) {
+    if (!acked) return;
+    acked.querySelector(".until")?.remove();
+    if (!label) return;
+    const s = document.createElement("span");
+    s.className = "until";
+    s.title = "PagerDuty triggers it again at this time";
+    const t = document.createElement("time");
+    t.dateTime = iso;
+    t.textContent = label;
+    s.append(" · until ", t);
+    acked.append(s);
+  }
+
+  // Rows follow the results without a reload. The modal shows the incident
+  // again with its new time.
+  function applySnooze(results, modalID, unselect) {
+    const failed = [];
+    const parents = new Set();
+    let done = 0;
+    let resolved = 0;
+    let until = "";
+    for (const r of results) {
+      const tr = rowOf(r.id);
+      if (tr) {
+        if (tr.dataset.parent) parents.add(tr.dataset.parent);
+        const cb = tr.querySelector("input.row-select");
+        if (cb && unselect && !r.error) cb.checked = false;
+      }
+      if (r.note === "already resolved") {
+        resolved++;
+        removeResolved(tr);
+        continue;
+      }
+      if (r.error) failed.push(r);
+      else done++;
+      if (!tr) continue;
+      setRowStatus(tr, r.status); // e.g. triggered meanwhile: Acknowledge is back
+      if (!r.error) setUntil(tr.querySelector(".acked"), r.until, r.until_iso);
+      until = until || r.until;
+    }
+    parents.forEach(refreshGroupRow);
+    updateSelection();
+    const when = until ? " until " + until : "";
+    const msg = failed.length
+      ? "Couldn't snooze " + failed.length + " of " + results.length + ": " + failed[0].error
+      : done
+        ? (done === 1 ? "Snoozed" : "Snoozed " + done + " incidents") + when + (resolved ? " · " + resolved + " already resolved" : "")
+        : resolved + " already resolved in PagerDuty";
+    if (modalID && dialog.open) {
+      if (failed.length) {
+        const errBox = body.querySelector(".inc-act-error");
+        if (errBox) {
+          errBox.textContent = msg;
+          errBox.hidden = false;
+        }
+        return;
+      }
+      openIncident(modalID);
+    }
+    showToast(msg, failed.length > 0);
+  }
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("button.snooze-btn");
+    if (btn) return openSnooze(btn);
+    if (szPop && outside(e, szPop)) closeSnooze();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !szPop) return;
+    const owner = szOwner;
+    if (dialog.contains(szPop)) e.preventDefault(); // close the menu, not the modal
+    closeSnooze();
+    owner.focus();
+  });
+
+  window.addEventListener("resize", () => szPop && placePop(szPop, szOwner, szBelow));
+  document.addEventListener("scroll", () => szPop && placePop(szPop, szOwner, szBelow), true);
+
   // Click on the backdrop closes the modal.
   dialog.addEventListener("click", (e) => {
     if (e.target === dialog && (!pressTarget || pressTarget === dialog)) dialog.close();
@@ -927,6 +1118,7 @@
     requestSeq++;
     history.replaceState(null, "", location.pathname + location.search);
     if (rePop && dialog.contains(rePop)) closeReassign();
+    if (szPop && dialog.contains(szPop)) closeSnooze();
     reloadIfDue();
   });
 

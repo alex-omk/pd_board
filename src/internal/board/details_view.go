@@ -54,18 +54,19 @@ type incidentView struct {
 	ErrorTitle string
 	Error      string
 
-	ActionsEnabled  bool // Acknowledge / Resolve buttons next to "Open in PagerDuty"
+	ActionsEnabled  bool // Acknowledge / Resolve / Snooze next to "Open in PagerDuty"
 	ReassignEnabled bool // and Reassign
 
-	ID           string
-	Number       int
-	Title        string
-	Description  string
-	URL          string
-	Status       string
-	Urgency      string
-	Priority     string
-	IncidentType string
+	ID              string
+	Number          int
+	Title           string
+	Description     string
+	URL             string
+	Status          string
+	Until, UntilISO string // when PagerDuty triggers it again, as in the row
+	Urgency         string
+	Priority        string
+	IncidentType    string
 
 	Service          linkView
 	EscalationPolicy *linkView
@@ -127,6 +128,9 @@ func buildIncidentView(d Details, loc *time.Location, now time.Time) incidentVie
 		LogMore:     d.LogMore,
 		LogErr:      errString(d.LogErr),
 		FetchedAt:   d.FetchedAt.In(loc).Format("15:04:05"),
+	}
+	if at := inc.TriggersAgainAt(); !at.IsZero() {
+		v.Until, v.UntilISO = untilLabel(at, loc, now), at.Format(time.RFC3339)
 	}
 	if v.Title == "" {
 		v.Title = inc.Summary

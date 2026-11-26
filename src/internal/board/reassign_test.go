@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -65,6 +66,10 @@ func (f *reassignFake) Reassign(_ context.Context, id string, to pagerduty.Reass
 		as = append(as, pagerduty.Assignment{Assignee: pagerduty.Reference{ID: u, Summary: "name " + u}})
 	}
 	return pagerduty.Incident{ID: id, Status: pagerduty.StatusTriggered, Assignments: as}, nil
+}
+
+func (f *reassignFake) Snooze(context.Context, string, time.Duration) (pagerduty.Incident, error) {
+	return pagerduty.Incident{}, errors.New("not used")
 }
 
 func getJSON(t *testing.T, srv http.Handler, path string, out any) int {

@@ -103,6 +103,7 @@
     <span class="bulk-count"></span>
     <button type="button" class="act act-ack bulk-act" data-action="acknowledge">{{template "icon-check"}}<span class="act-label">Acknowledge</span> <span class="bulk-n"></span></button>
     <button type="button" class="act act-resolve bulk-act" data-action="resolve">{{template "icon-circle-check"}}<span class="act-label">Resolve</span> <span class="bulk-n"></span></button>
+    <button type="button" class="act act-snooze snooze-btn bulk-snooze" aria-haspopup="menu" aria-expanded="false">{{template "icon-zzz"}}<span class="act-label">Snooze</span> <span class="bulk-n"></span></button>
     {{if .ReassignEnabled}}<button type="button" class="act act-reassign reassign-btn bulk-reassign" aria-haspopup="dialog" aria-expanded="false">{{template "icon-user-share"}}<span class="act-label">Reassign</span> <span class="bulk-n"></span></button>{{end}}
     <button type="button" class="bulk-clear">Clear</button>
   </div>
@@ -135,6 +136,7 @@
             {{if $.ActionsEnabled}}
             <button type="button" class="act act-ack group-act" data-action="acknowledge"{{if not .AckN}} disabled{{end}}>{{template "icon-check"}}<span class="act-label">Acknowledge</span> <span class="bulk-n">{{.AckN}}</span></button>
             <button type="button" class="act act-resolve group-act" data-action="resolve">{{template "icon-circle-check"}}<span class="act-label">Resolve</span> <span class="bulk-n">{{len .Members}}</span></button>
+            <button type="button" class="act act-snooze snooze-btn group-snooze" aria-haspopup="menu" aria-expanded="false"{{if not .SnoozeN}} disabled{{end}}>{{template "icon-zzz"}}<span class="act-label">Snooze</span> <span class="bulk-n">{{.SnoozeN}}</span></button>
             {{end}}
             {{if $.ReassignEnabled}}<button type="button" class="act act-reassign reassign-btn group-reassign" aria-haspopup="dialog" aria-expanded="false">{{template "icon-user-share"}}<span class="act-label">Reassign</span> <span class="bulk-n">{{len .Members}}</span></button>{{end}}
             <button type="button" class="act act-group group-edit" data-id="{{.ID}}" data-name="{{.Name}}" data-pattern="{{.Pattern}}" title="Edit group">{{template "icon-edit"}}Edit</button>
@@ -211,7 +213,7 @@
           <div><span class="title-text">{{.Title}}</span>{{if .Number}}<span class="num">#{{.Number}}</span>{{end}}</div>
           <div class="row-actions">
             {{if eq .Status "acknowledged"}}
-            <span class="acked">{{template "icon-check"}}Acked</span>
+            <span class="acked">{{template "icon-check"}}Acked{{template "until" .}}</span>
             {{else if $p.ActionsEnabled}}
             <form method="post" action="/incidents/{{.ID}}/acknowledge" class="ack-form">
               <input type="hidden" name="back" value="{{$p.Self}}">
@@ -219,6 +221,7 @@
             </form>
             {{end}}
             {{if $p.ActionsEnabled}}
+            <button type="button" class="act act-snooze snooze-btn" aria-haspopup="menu" aria-expanded="false"{{if ne .Status "acknowledged"}} hidden{{end}}>{{template "icon-zzz"}}<span class="act-label">Snooze</span>{{template "icon-chevron-down"}}</button>
             <form method="post" action="/incidents/{{.ID}}/resolve" class="resolve-form">
               <input type="hidden" name="back" value="{{$p.Self}}">
               <button type="submit" class="act act-resolve">{{template "icon-circle-check"}}<span class="act-label">Resolve</span></button>
@@ -240,6 +243,8 @@
           {{range .Assignees}}<span>{{.Name}}</span>{{else}}<span class="muted">Unassigned</span>{{end}}
         </td>
       </tr>{{end}}{{end}}
+{{/* When PagerDuty triggers an acknowledged incident again (row and modal). */}}
+{{define "until"}}{{if .Until}}<span class="until" title="PagerDuty triggers it again at this time"> · until <time datetime="{{.UntilISO}}">{{.Until}}</time></span>{{end}}{{end}}
 
 <template id="group-pop-tpl">
   <form class="group-pop" method="post" action="/groups" autocomplete="off">
@@ -259,6 +264,24 @@
   </form>
 </template>
 
+{{if .ActionsEnabled}}
+<template id="snooze-pop-tpl">
+  <div class="team-pop sz-pop" role="menu" aria-label="Snooze">
+    <div class="re-lbl">Snooze for</div>
+    <button type="button" class="team-opt sz-opt" role="menuitem" data-seconds="3600">1 hour</button>
+    <button type="button" class="team-opt sz-opt" role="menuitem" data-seconds="14400">4 hours</button>
+    <button type="button" class="team-opt sz-opt" role="menuitem" data-seconds="28800">8 hours</button>
+    <button type="button" class="team-opt sz-opt" role="menuitem" data-seconds="86400">24 hours</button>
+    <form class="sz-custom">
+      <input type="number" class="pop-input sz-n" min="1" max="7" step="1" value="2" required aria-label="How long">
+      <select class="pop-input sz-unit" aria-label="Unit"><option value="3600">hours</option><option value="86400" selected>days</option></select>
+      <button type="submit" class="act act-snooze sz-go">Snooze</button>
+    </form>
+    <p class="muted sz-note">Up to 7 days</p>
+    <p class="tz-error sz-error" role="alert" hidden></p>
+  </div>
+</template>
+{{end}}
 {{if .ReassignEnabled}}
 <template id="reassign-pop-tpl">
   <div class="team-pop re-pop" role="dialog" aria-label="Reassign">

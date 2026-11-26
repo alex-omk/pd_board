@@ -52,10 +52,11 @@ var (
 		Buckets: []float64{.1, .25, .5, 1, 2.5, 5, 10, 30, 60},
 	})
 
-	// Actions counts Acknowledge/Resolve: result is "ok", "already_resolved" or "error".
+	// Actions counts Acknowledge/Resolve/Reassign/Snooze: result is "ok",
+	// "already_resolved", "not_acknowledged" (snooze) or "error".
 	Actions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: ns, Name: "incident_actions_total",
-		Help: "Acknowledge and Resolve attempts, by action and result.",
+		Help: "Acknowledge, Resolve, Reassign and Snooze attempts, by action and result.",
 	}, []string{"action", "result"})
 
 	// Logins counts sign-in attempts: method is local, oidc, pagerduty or

@@ -47,6 +47,11 @@
   --btn-re-fg: #1f5fbf;
   --btn-re-icon: #1f5fbf;
   --btn-re-hover: #d9e6fa;
+  --btn-sz-bg: #f1ecfd;
+  --btn-sz-border: #d4c6f5;
+  --btn-sz-fg: #5b3cc4;
+  --btn-sz-icon: #5b3cc4;
+  --btn-sz-hover: #e7dffb;
 }
 
 /* Theme: the system's (Auto, no data-theme), or forced with data-theme on
@@ -100,6 +105,11 @@
     --btn-re-fg: #e6e9ed;
     --btn-re-icon: #7fadff;
     --btn-re-hover: #171b21;
+    --btn-sz-bg: transparent;
+    --btn-sz-border: #3a424d;
+    --btn-sz-fg: #e6e9ed;
+    --btn-sz-icon: #b69cff;
+    --btn-sz-hover: #171b21;
     --btn-hover-border: #8b949e;
   }
 }
@@ -152,6 +162,11 @@
   --btn-re-fg: #e6e9ed;
   --btn-re-icon: #7fadff;
   --btn-re-hover: #171b21;
+  --btn-sz-bg: transparent;
+  --btn-sz-border: #3a424d;
+  --btn-sz-fg: #e6e9ed;
+  --btn-sz-icon: #b69cff;
+  --btn-sz-hover: #171b21;
   --btn-hover-border: #8b949e;
 }
 :root[data-theme="light"] { color-scheme: light; }
@@ -551,6 +566,11 @@ code {
 .act-resolve { --b-bg: var(--btn-res-bg); --b-bd: var(--btn-res-border); --b-fg: var(--btn-res-fg); --b-ic: var(--btn-res-icon); --b-hv: var(--btn-res-hover); }
 .act-reassign { --b-bg: var(--btn-re-bg); --b-bd: var(--btn-re-border); --b-fg: var(--btn-re-fg); --b-ic: var(--btn-re-icon); --b-hv: var(--btn-re-hover); }
 .act-reassign.open { border-color: var(--link); }
+.act-snooze { --b-bg: var(--btn-sz-bg); --b-bd: var(--btn-sz-border); --b-fg: var(--btn-sz-fg); --b-ic: var(--btn-sz-icon); --b-hv: var(--btn-sz-hover); }
+.act-snooze.open { border-color: var(--btn-sz-icon); }
+.act[hidden] { display: none; }
+.snooze-btn .act-label + .icon { width: 12px; height: 12px; margin-left: -2px; }
+.until { color: var(--btn-sz-icon); }
 .act:hover { border-color: var(--btn-hover-border, var(--b-bd)); background: var(--b-hv); }
 .act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .act-primary {
@@ -1070,3 +1090,12 @@ a.cal-arrow:hover { color: var(--text); background: var(--row-hover); }
 .re-foot { display: flex; justify-content: flex-end; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .re-go { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .re-go[disabled] { cursor: default; }
+
+/* Snooze menu (reuses the team picker's styles). */
+.sz-pop { position: fixed; top: 0; left: 0; width: 220px; cursor: default; font-weight: 400; }
+.sz-pop .re-lbl { margin-top: 2px; }
+.sz-custom { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 8px 8px 0; border-top: 1px solid var(--border); }
+.sz-custom .sz-n { width: 56px; }
+.sz-custom .sz-unit { width: auto; flex: 1; }
+.sz-note { margin: 4px 8px 0; font-size: 11px; }
+.sz-pop .tz-error { margin: 6px 8px 0; }

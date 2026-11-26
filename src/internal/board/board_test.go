@@ -297,6 +297,11 @@ func (f *fakeActions) Reassign(_ context.Context, id string, _ pagerduty.Reassig
 	return pagerduty.Incident{ID: id}, f.err
 }
 
+func (f *fakeActions) Snooze(_ context.Context, id string, _ time.Duration) (pagerduty.Incident, error) {
+	f.ids = append(f.ids, "snooze:"+id)
+	return pagerduty.Incident{ID: id}, f.err
+}
+
 func TestAcknowledge(t *testing.T) {
 	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
 	acker := &fakeActions{}
@@ -588,6 +593,10 @@ func (f *bulkFakeActions) Resolve(_ context.Context, id string) error {
 }
 
 func (f *bulkFakeActions) Reassign(context.Context, string, pagerduty.Reassignment) (pagerduty.Incident, error) {
+	return pagerduty.Incident{}, errors.New("not used")
+}
+
+func (f *bulkFakeActions) Snooze(context.Context, string, time.Duration) (pagerduty.Incident, error) {
 	return pagerduty.Incident{}, errors.New("not used")
 }
 
