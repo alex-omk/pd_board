@@ -225,7 +225,8 @@ a { color: inherit; }
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.tab-high .count { background: var(--high-bg); color: var(--high-fg); }
+.tab-high .count,
+.count.has-high { background: var(--high-bg); color: var(--high-fg); }
 .tab-low .count { background: var(--low-bg); color: var(--low-fg); }
 
 .empty {
@@ -767,6 +768,7 @@ tr.group-row.open .group-chev { transform: rotate(90deg); }
   font-size: 11px;
   line-height: 18px;
 }
+.group-count.has-high { background: var(--high-bg); color: var(--high-fg); }
 .group-pattern { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--muted); }
 .ungroup-form { display: contents; }
 

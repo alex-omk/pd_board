@@ -432,8 +432,20 @@ func TestGroupTabs(t *testing.T) {
 		t.Errorf("tab order %v", keys)
 	}
 	c := tabCounts(d)
-	if c["all"] != 0 || c["g-"+disk.ID] != 1 || c["g-"+cloud.ID] != 2 || c["g-"+broad.ID] != 1 {
+	if c["all"] != 0 || c["high"] != 1 || c["g-"+disk.ID] != 1 || c["g-"+cloud.ID] != 2 || c["g-"+broad.ID] != 1 {
 		t.Errorf("counts %v", c)
+	}
+	// Red group counters: "DB down" is high and open; Cloud's high one is acked.
+	for _, tv := range d.Tabs {
+		if want := map[string]int{"g-" + broad.ID: 1}[tv.Key]; tv.HighN != want {
+			t.Errorf("%s: HighN %d, want %d", tv.Key, tv.HighN, want)
+		}
+	}
+
+	// High also lists grouped open high incidents, without the Group button.
+	d = buildPage(snap, gl, q("high"), assigneeFilter{}, 30*time.Second, time.UTC, now)
+	if got := titles(d); got != "DB down" || d.Rows[0].Group != "g-"+broad.ID || d.Rows[0].GroupPattern != "" {
+		t.Errorf("high tab: %s group=%q pattern=%q", got, d.Rows[0].Group, d.Rows[0].GroupPattern)
 	}
 
 	d = buildPage(snap, gl, q("g-"+cloud.ID), assigneeFilter{}, 30*time.Second, time.UTC, now)
@@ -534,7 +546,7 @@ func TestGroupEdit(t *testing.T) {
 		t.Fatalf("not updated: %+v", g)
 	}
 	_, html = do(srv, httptest.NewRequest(http.MethodGet, "/?tab=g-"+disk.ID, nil))
-	if !strings.Contains(html, "DB down") || !strings.Contains(html, "Disk 80%") || !strings.Contains(html, "Storage <span class=\"count\">2") {
+	if !strings.Contains(html, "DB down") || !strings.Contains(html, "Disk 80%") || !strings.Contains(html, `Storage <span class="count has-high" data-high="1">2`) {
 		t.Error("edited group tab must show its new name and incidents")
 	}
 
@@ -666,7 +678,7 @@ func TestRowsMode(t *testing.T) {
 		t.Fatalf("items: %+v", d.Items)
 	}
 	g := d.Items[0].Group
-	if g.ID != dbs.ID || g.Name != "Databases" || len(g.Members) != 2 || g.Urgency != "high" || g.AckN != 1 ||
+	if g.ID != dbs.ID || g.Name != "Databases" || len(g.Members) != 2 || g.Urgency != "high" || g.AckN != 1 || !g.HasHigh ||
 		g.Latest != "latest 5m ago" || g.Assigned != "alice" || g.Members[0].Parent != dbs.ID || g.Members[0].GroupPattern != "" {
 		t.Errorf("group row: %+v", g)
 	}
@@ -706,7 +718,7 @@ func TestRowsModeRendering(t *testing.T) {
 		t.Errorf("the Rows choice must be saved in the user's settings, got %q", gs.mode)
 	}
 	for _, want := range []string{
-		`data-group-row="` + g.ID + `"`, `class="group-select"`, `2 incidents`, `class="group-pattern">db *|*5xx*`,
+		`data-group-row="` + g.ID + `"`, `class="group-select"`, `class="group-count has-high">2 incidents`, `class="group-pattern">db *|*5xx*`,
 		`data-parent="` + g.ID + `" hidden`, `class="act act-ack group-act" data-action="acknowledge">`,
 		`action="/groups/` + g.ID + `/delete" class="ungroup-form"`, `class="seg-opt on" aria-current="true">`,
 	} {
@@ -724,6 +736,8 @@ func TestRowsModeRendering(t *testing.T) {
 	}
 	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/?groups=tabs", nil)); strings.Contains(html, `data-group-row="`) || !strings.Contains(html, `href="/?tab=g-`+g.ID) || gs.mode != modeTabs {
 		t.Error("groups=tabs must switch back and be saved")
+	} else if !strings.Contains(html, `<span class="count has-high" data-high="1">2</span>`) {
+		t.Error("a group tab with an open high incident must have a red counter")
 	}
 
 	// Editing a group in Rows mode returns to the same page.

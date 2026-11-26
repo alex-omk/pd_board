@@ -66,7 +66,7 @@
   {{if .GroupID}}
   <span class="tab-group{{if .Active}} active{{end}}">
     <a href="{{.URL}}" class="tab tab-{{.Key}}{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}} title="Pattern: {{.Pattern}}">
-      {{.Label}} <span class="count">{{.Count}}</span>
+      {{.Label}} <span class="count{{if .HighN}} has-high{{end}}" data-high="{{.HighN}}">{{.Count}}</span>
     </a>
     <button type="button" class="tab-x group-edit" data-id="{{.GroupID}}" data-name="{{.Label}}" data-pattern="{{.Pattern}}" title="Edit group" aria-label="Edit group {{.Label}}">{{template "icon-edit"}}</button>
     <form method="post" action="/groups/{{.GroupID}}/delete" class="tab-del">
@@ -128,7 +128,7 @@
         <td class="title">
           <div class="group-head">
             <span class="group-chev">{{template "icon-chevron"}}</span><span class="title-text">{{.Name}}</span>
-            <span class="group-count">{{len .Members}} {{if eq (len .Members) 1}}incident{{else}}incidents{{end}}</span>
+            <span class="group-count{{if .HasHigh}} has-high{{end}}">{{len .Members}} {{if eq (len .Members) 1}}incident{{else}}incidents{{end}}</span>
             <span class="group-pattern">{{.Pattern}}</span>
           </div>
           <div class="row-actions">

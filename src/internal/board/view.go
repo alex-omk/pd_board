@@ -23,19 +23,25 @@ type tabDef struct {
 	group      string
 	pred       func(pagerduty.Incident) bool
 	def        *groups.Group
+	// grouped: the tab also lists matching incidents of every group.
+	grouped bool
 }
 
 func anyIncident(pagerduty.Incident) bool { return true }
 
 func acked(i pagerduty.Incident) bool { return i.Status == pagerduty.StatusAcknowledged }
 
+// openHigh: high urgency and nobody has acknowledged it yet.
+func openHigh(i pagerduty.Incident) bool { return i.Urgency == pagerduty.UrgencyHigh && !acked(i) }
+
 // regularTabs come first; the first one is the default tab. High and Low list
 // only incidents nobody has acknowledged yet; acknowledged ones are in
-// Acknowledged (and All) only.
+// Acknowledged (and All) only. High also lists grouped incidents, so none is
+// missed behind a group tab.
 var regularTabs = []tabDef{
 	{key: "all", label: "All", pred: anyIncident},
 	{key: "acknowledged", label: "Acknowledged", pred: acked},
-	{key: "high", label: "High", pred: func(i pagerduty.Incident) bool { return i.Urgency == pagerduty.UrgencyHigh && !acked(i) }},
+	{key: "high", label: "High", pred: openHigh, grouped: true},
 	{key: "low", label: "Low", pred: func(i pagerduty.Incident) bool { return i.Urgency == pagerduty.UrgencyLow && !acked(i) }},
 }
 
@@ -87,6 +93,7 @@ type tabView struct {
 	Active          bool
 	GroupID         string // set for group tabs (they get a delete ×)
 	Pattern         string
+	HighN           int // group tabs: open high incidents (the counter turns red)
 }
 
 type headerView struct {
@@ -129,6 +136,7 @@ type groupRowView struct {
 	Latest            string // age of the newest member
 	Assigned          string // the single assignee, "N people" or ""
 	AckN              int    // members that can still be acknowledged
+	HasHigh           bool   // an open high member: "N incidents" turns red
 	Members           []rowView
 }
 
@@ -275,15 +283,17 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, af assigneeFilter
 	for _, inc := range snap.Incidents {
 		group[inc.ID] = groupOf(inc, gl)
 	}
-	// In Tabs mode a group's incidents live only in its tab; in Rows mode they
-	// stay in the regular tabs (and their counters).
+	// In Tabs mode a group's incidents live in its tab (and open high ones in
+	// High too); in Rows mode they stay in the regular tabs (and their counters).
 	tabOf := func(inc pagerduty.Incident) string {
 		if mode == modeRows {
 			return groupRegular
 		}
 		return group[inc.ID]
 	}
-	in := func(t tabDef, inc pagerduty.Incident) bool { return tabOf(inc) == t.group && t.pred(inc) }
+	in := func(t tabDef, inc pagerduty.Incident) bool {
+		return (t.grouped || tabOf(inc) == t.group) && t.pred(inc)
+	}
 
 	// The "Assigned to" filter: its list counts the open tab without it;
 	// tabs, rows and pages show only what it leaves.
@@ -298,6 +308,9 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, af assigneeFilter
 		for _, inc := range incidents {
 			if in(t, inc) {
 				tv.Count++
+				if t.def != nil && openHigh(inc) {
+					tv.HighN++
+				}
 			}
 		}
 		d.Tabs = append(d.Tabs, tv)
@@ -357,7 +370,7 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, af assigneeFilter
 			gv.Members = append(gv.Members, r)
 			continue
 		}
-		if d.ShowGroup {
+		if d.ShowGroup && r.Group == groupRegular { // High also lists grouped ones
 			r.GroupPattern, r.GroupName = groups.Suggest(r.Title)
 		}
 		d.Items = append(d.Items, itemView{Row: &r})
@@ -488,6 +501,9 @@ func summarizeGroup(gv *groupRowView, incidents []pagerduty.Incident, now time.T
 		}
 		if urgencyRank(inc.Urgency) > urgencyRank(gv.Urgency) {
 			gv.Urgency = inc.Urgency
+		}
+		if openHigh(inc) {
+			gv.HasHigh = true
 		}
 		if inc.CreatedAt.After(newest) {
 			newest = inc.CreatedAt

@@ -96,15 +96,28 @@
     toastTimer = setTimeout(() => (toast.hidden = true), isError ? 8000 : 3000);
   }
 
-  function bumpCount(tab, delta) {
+  // "g-…!high" counts a group tab's open high incidents: its counter is red
+  // while there are any.
+  function bumpCount(key, delta) {
+    const [tab, high] = key.split("!");
     const el = document.querySelector(".tab-" + tab + " .count");
-    if (el) el.textContent = Math.max(0, (parseInt(el.textContent, 10) || 0) + delta);
+    if (!el) return;
+    if (high) {
+      const n = Math.max(0, (parseInt(el.dataset.high, 10) || 0) + delta);
+      el.dataset.high = n;
+      el.classList.toggle("has-high", n > 0);
+    } else {
+      el.textContent = Math.max(0, (parseInt(el.textContent, 10) || 0) + delta);
+    }
   }
 
+  const openHigh = (tr) => tr.dataset.urgency === "high" && tr.dataset.status !== "acknowledged";
+
   // Tabs that list this row (same rules as the server): High and Low only
-  // hold incidents nobody has acknowledged yet.
+  // hold incidents nobody has acknowledged yet; High also grouped ones.
   function rowTabs(tr) {
-    if (tr.dataset.group) return [tr.dataset.group];
+    const g = tr.dataset.group;
+    if (g) return openHigh(tr) ? [g, g + "!high", "high"] : [g];
     const keys = ["all"];
     if (tr.dataset.status === "acknowledged") keys.push("acknowledged");
     else if (tr.dataset.urgency === "high" || tr.dataset.urgency === "low") keys.push(tr.dataset.urgency);
@@ -175,7 +188,9 @@
       return;
     }
     const ackN = kids.filter((k) => k.dataset.status !== "acknowledged").length;
-    gr.querySelector(".group-count").textContent = kids.length + (kids.length === 1 ? " incident" : " incidents");
+    const count = gr.querySelector(".group-count");
+    count.textContent = kids.length + (kids.length === 1 ? " incident" : " incidents");
+    count.classList.toggle("has-high", kids.some(openHigh));
     const [ackBtn, resolveBtn] = gr.querySelectorAll(".group-act");
     if (ackBtn && !ackBtn.classList.contains("busy")) {
       ackBtn.querySelector(".bulk-n").textContent = ackN;

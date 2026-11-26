@@ -73,7 +73,8 @@ Under each title there are row actions:
   suggested from the incident (words with digits become `*`, e.g.
   `Disk usage *% on logs-node-*`) and a group name; it shows how many open incidents
   match while you edit. **Create group** adds a tab that collects every matching
-  incident, now and in the future; they leave All/Acknowledged/High/Low. **✎** on the
+  incident, now and in the future; they leave All/Acknowledged/Low (open high ones stay
+  in High too). **✎** on the
   tab edits the group's pattern and name (same form, **Save**); **×** deletes the group.
 
 **Groups are personal.** Every user has their own groups, their own Tabs | Rows
@@ -87,9 +88,12 @@ PagerDuty keys or tokens.
 **Groups: Tabs | Rows** (switch above the table, saved in the user's profile and kept
 in the URL as `?groups=rows`):
 - **Tabs** — each group is its own tab (✎ edit, × delete); its incidents leave the
-  regular tabs.
+  regular tabs, except that open (not acknowledged) high ones are also listed and
+  counted in High. A group tab's counter is red while the group has an open high
+  incident.
 - **Rows** — no group tabs. Incidents stay in All/Acknowledged/High/Low (and their
-  counters) but each group is shown as one collapsible row: name, "N incidents",
+  counters) but each group is shown as one collapsible row: name, "N incidents" (red
+  while the group has an open high incident),
   pattern, highest urgency, newest age, assignee(s), and **Acknowledge N**,
   **Resolve N**, **Reassign N**, **Edit**, **Ungroup**. Click the row to expand/collapse (remembered
   in the browser); its checkbox selects all members for the bottom bar.
