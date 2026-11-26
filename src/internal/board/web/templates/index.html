@@ -103,7 +103,7 @@
     <span class="bulk-count"></span>
     <button type="button" class="act act-ack bulk-act" data-action="acknowledge">{{template "icon-check"}}<span class="act-label">Acknowledge</span> <span class="bulk-n"></span></button>
     <button type="button" class="act act-resolve bulk-act" data-action="resolve">{{template "icon-circle-check"}}<span class="act-label">Resolve</span> <span class="bulk-n"></span></button>
-    <button type="button" class="act act-snooze snooze-btn bulk-snooze" aria-haspopup="menu" aria-expanded="false">{{template "icon-zzz"}}<span class="act-label">Snooze</span> <span class="bulk-n"></span></button>
+    <button type="button" class="act act-snooze snooze-btn bulk-snooze" aria-haspopup="menu" aria-expanded="false" hidden>{{template "icon-zzz"}}<span class="act-label">Snooze</span> <span class="bulk-n"></span></button>
     {{if .ReassignEnabled}}<button type="button" class="act act-reassign reassign-btn bulk-reassign" aria-haspopup="dialog" aria-expanded="false">{{template "icon-user-share"}}<span class="act-label">Reassign</span> <span class="bulk-n"></span></button>{{end}}
     <button type="button" class="bulk-clear">Clear</button>
   </div>
@@ -136,7 +136,7 @@
             {{if $.ActionsEnabled}}
             <button type="button" class="act act-ack group-act" data-action="acknowledge"{{if not .AckN}} disabled{{end}}>{{template "icon-check"}}<span class="act-label">Acknowledge</span> <span class="bulk-n">{{.AckN}}</span></button>
             <button type="button" class="act act-resolve group-act" data-action="resolve">{{template "icon-circle-check"}}<span class="act-label">Resolve</span> <span class="bulk-n">{{len .Members}}</span></button>
-            <button type="button" class="act act-snooze snooze-btn group-snooze" aria-haspopup="menu" aria-expanded="false"{{if not .SnoozeN}} disabled{{end}}>{{template "icon-zzz"}}<span class="act-label">Snooze</span> <span class="bulk-n">{{.SnoozeN}}</span></button>
+            <button type="button" class="act act-snooze snooze-btn group-snooze" aria-haspopup="menu" aria-expanded="false"{{if not .SnoozeN}} hidden{{end}}>{{template "icon-zzz"}}<span class="act-label">Snooze</span> <span class="bulk-n">{{.SnoozeN}}</span></button>
             {{end}}
             {{if $.ReassignEnabled}}<button type="button" class="act act-reassign reassign-btn group-reassign" aria-haspopup="dialog" aria-expanded="false">{{template "icon-user-share"}}<span class="act-label">Reassign</span> <span class="bulk-n">{{len .Members}}</span></button>{{end}}
             <button type="button" class="act act-group group-edit" data-id="{{.ID}}" data-name="{{.Name}}" data-pattern="{{.Pattern}}" title="Edit group">{{template "icon-edit"}}Edit</button>

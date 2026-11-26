@@ -202,7 +202,7 @@
     const szBtn = gr.querySelector(".group-snooze");
     if (szBtn) {
       szBtn.querySelector(".bulk-n").textContent = kids.length - ackN;
-      szBtn.disabled = kids.length === ackN;
+      szBtn.hidden = kids.length === ackN; // nothing acknowledged: no Snooze, as on a row
     }
     const reBtn = gr.querySelector(".group-reassign .bulk-n");
     if (reBtn) reBtn.textContent = kids.length;
@@ -360,7 +360,7 @@
     const snoozable = rows.length - ackable;
     const szBtn = bulkBar.querySelector(".bulk-snooze");
     szBtn.querySelector(".bulk-n").textContent = snoozable;
-    szBtn.disabled = snoozable === 0;
+    szBtn.hidden = snoozable === 0; // nothing acknowledged selected: no Snooze, as on a row
     const reN = bulkBar.querySelector(".bulk-reassign .bulk-n");
     if (reN) reN.textContent = rows.length;
     reloadIfDue();

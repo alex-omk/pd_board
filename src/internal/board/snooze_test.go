@@ -131,11 +131,16 @@ func TestSnoozeButtons(t *testing.T) {
 		t.Errorf("only acknowledged incidents show until when: %d", n)
 	}
 
-	// Rows mode: the group row snoozes its acknowledged members.
+	// Rows mode: the group row snoozes its acknowledged members; with none,
+	// it has no Snooze, like a triggered row.
 	gs.Add("Databases", "db *|*5xx*") // DB down (triggered) + API 5xx (acknowledged)
+	gs.Add("Certs", "cert *")         // Cert expiry (triggered)
 	_, html = do(srv, httptest.NewRequest(http.MethodGet, "/?groups=rows", nil))
 	if !strings.Contains(html, `group-snooze" aria-haspopup="menu" aria-expanded="false"><svg`) || !strings.Contains(html, `<span class="act-label">Snooze</span> <span class="bulk-n">1</span>`) {
 		t.Error("group row must offer Snooze 1")
+	}
+	if !strings.Contains(html, `group-snooze" aria-haspopup="menu" aria-expanded="false" hidden><svg`) {
+		t.Error("a group with nothing acknowledged must have Snooze hidden")
 	}
 }
 
