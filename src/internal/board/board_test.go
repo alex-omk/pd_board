@@ -470,6 +470,14 @@ func TestGroupTabs(t *testing.T) {
 		t.Errorf("high tab: %s group=%q pattern=%q", got, d.Rows[0].Group, d.Rows[0].GroupPattern)
 	}
 
+	// Low counts every open low incident, grouped ones too ("Cert expiry" in
+	// Cloud), but lists only the ungrouped ones; acknowledged "Disk 80%" is in neither.
+	lows := Snapshot{Incidents: append(sample(), pagerduty.Incident{ID: "E", Title: "Queue lag", Status: pagerduty.StatusTriggered, Urgency: pagerduty.UrgencyLow, CreatedAt: now}), UpdatedAt: now}
+	d = buildPage(lows, gl, q("low"), assigneeFilter{}, 30*time.Second, time.UTC, now)
+	if c := tabCounts(d); c["low"] != 2 || titles(d) != "Queue lag" || d.Total != 1 {
+		t.Errorf("low tab: count %d, rows %q (total %d)", c["low"], titles(d), d.Total)
+	}
+
 	d = buildPage(snap, gl, q("g-"+cloud.ID), assigneeFilter{}, 30*time.Second, time.UTC, now)
 	if got := titles(d); got != "Cert expiry|API 5xx" || d.ShowGroup || d.Rows[0].Group != "g-"+cloud.ID {
 		t.Errorf("cloud tab: %s showGroup=%v group=%s", got, d.ShowGroup, d.Rows[0].Group)

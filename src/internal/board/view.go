@@ -25,6 +25,9 @@ type tabDef struct {
 	def        *groups.Group
 	// grouped: the tab also lists matching incidents of every group.
 	grouped bool
+	// countsGrouped: the counter also counts matching incidents of every
+	// group, but the tab lists only ungrouped ones.
+	countsGrouped bool
 }
 
 func anyIncident(pagerduty.Incident) bool { return true }
@@ -37,12 +40,12 @@ func openHigh(i pagerduty.Incident) bool { return i.Urgency == pagerduty.Urgency
 // regularTabs come first; the first one is the default tab. High and Low list
 // only incidents nobody has acknowledged yet; acknowledged ones are in
 // Acknowledged (and All) only. High also lists grouped incidents, so none is
-// missed behind a group tab.
+// missed behind a group tab; Low counts grouped ones but lists only the rest.
 var regularTabs = []tabDef{
 	{key: "all", label: "All", pred: anyIncident},
 	{key: "acknowledged", label: "Acknowledged", pred: acked},
 	{key: "high", label: "High", pred: openHigh, grouped: true},
-	{key: "low", label: "Low", pred: func(i pagerduty.Incident) bool { return i.Urgency == pagerduty.UrgencyLow && !acked(i) }},
+	{key: "low", label: "Low", pred: func(i pagerduty.Incident) bool { return i.Urgency == pagerduty.UrgencyLow && !acked(i) }, countsGrouped: true},
 }
 
 func groupTabKey(id string) string { return "g-" + id }
@@ -356,6 +359,9 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, af assigneeFilter
 	in := func(t tabDef, inc pagerduty.Incident) bool {
 		return (t.grouped || tabOf(inc) == t.group) && t.pred(inc)
 	}
+	counts := func(t tabDef, inc pagerduty.Incident) bool {
+		return in(t, inc) || t.countsGrouped && t.pred(inc)
+	}
 
 	// The "Assigned to" filter: its list counts the open tab without it;
 	// tabs, rows and pages show only what it leaves.
@@ -368,7 +374,7 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, af assigneeFilter
 			tv.GroupID, tv.Pattern = t.def.ID, t.def.Pattern
 		}
 		for _, inc := range incidents {
-			if in(t, inc) {
+			if counts(t, inc) {
 				tv.Count++
 				if t.def != nil && inc.Urgency == pagerduty.UrgencyHigh {
 					tv.HighN++

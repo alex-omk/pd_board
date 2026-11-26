@@ -118,14 +118,16 @@
 
   const openHigh = (tr) => tr.dataset.urgency === "high" && tr.dataset.status !== "acknowledged";
 
-  // Tabs that list this row (same rules as the server): High and Low only
-  // hold incidents nobody has acknowledged yet; High also grouped ones.
+  // Tabs that count this row (same rules as the server): High and Low only
+  // hold incidents nobody has acknowledged yet; High also lists grouped ones,
+  // Low counts them (but lists them only in their group's tab).
   function rowTabs(tr) {
     const g = tr.dataset.group;
     if (g) {
       const keys = [g];
       if (tr.dataset.urgency === "high") keys.push(g + "!high");
       if (openHigh(tr)) keys.push("high");
+      if (tr.dataset.urgency === "low" && tr.dataset.status !== "acknowledged") keys.push("low");
       return keys;
     }
     const keys = ["all"];
