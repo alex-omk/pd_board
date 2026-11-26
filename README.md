@@ -99,11 +99,11 @@ PagerDuty keys or tokens.
 in the URL as `?groups=rows`):
 - **Tabs** — each group is its own tab (✎ edit, × delete); its incidents leave the
   regular tabs, except that open (not acknowledged) high ones are also listed and
-  counted in High. A group tab's counter is red while the group has an open high
-  incident.
+  counted in High. A group tab's counter is red while the group has a high
+  incident, acknowledged or not.
 - **Rows** — no group tabs. Incidents stay in All/Acknowledged/High/Low (and their
   counters) but each group is shown as one collapsible row: name, "N incidents" (red
-  while the group has an open high incident),
+  while the group has a high incident, acknowledged or not),
   pattern, highest urgency, newest age, assignee(s), and **Acknowledge N**,
   **Resolve N**, **Snooze N**, **Reassign N**, **Edit**, **Ungroup**. Click the row to expand/collapse (remembered
   in the browser); its checkbox selects all members for the bottom bar.

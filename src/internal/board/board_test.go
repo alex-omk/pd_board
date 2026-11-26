@@ -440,9 +440,10 @@ func TestGroupTabs(t *testing.T) {
 	if c["all"] != 0 || c["high"] != 1 || c["g-"+disk.ID] != 1 || c["g-"+cloud.ID] != 2 || c["g-"+broad.ID] != 1 {
 		t.Errorf("counts %v", c)
 	}
-	// Red group counters: "DB down" is high and open; Cloud's high one is acked.
+	// Red group counters for any high incident: "DB down" (open) in Anything D,
+	// "API 5xx" (acknowledged) in Cloud; Disk has none.
 	for _, tv := range d.Tabs {
-		if want := map[string]int{"g-" + broad.ID: 1}[tv.Key]; tv.HighN != want {
+		if want := map[string]int{"g-" + broad.ID: 1, "g-" + cloud.ID: 1}[tv.Key]; tv.HighN != want {
 			t.Errorf("%s: HighN %d, want %d", tv.Key, tv.HighN, want)
 		}
 	}
@@ -698,6 +699,18 @@ func TestRowsMode(t *testing.T) {
 		t.Errorf("flat rows: %s", titles(d))
 	}
 
+	// Acknowledged tab: only "API 5xx" (high, acknowledged) is left; still red.
+	d = buildPage(snap, gl, q("groups=rows&tab=acknowledged"), assigneeFilter{}, 30*time.Second, time.UTC, now)
+	var acked *groupRowView
+	for _, it := range d.Items {
+		if it.Group != nil {
+			acked = it.Group
+		}
+	}
+	if acked == nil || len(acked.Members) != 1 || !acked.HasHigh {
+		t.Errorf("a group with an acknowledged high incident must be red: %+v", acked)
+	}
+
 	// Low tab: no group members match, so no group row.
 	d = buildPage(snap, gl, q("groups=rows&tab=low"), assigneeFilter{}, 30*time.Second, time.UTC, now)
 	for _, it := range d.Items {
@@ -745,7 +758,7 @@ func TestRowsModeRendering(t *testing.T) {
 	}
 	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/?groups=tabs", nil)); strings.Contains(html, `data-group-row="`) || !strings.Contains(html, `href="/?tab=g-`+g.ID) || gs.mode != modeTabs {
 		t.Error("groups=tabs must switch back and be saved")
-	} else if !strings.Contains(html, `<span class="count has-high" data-high="1">2</span>`) {
+	} else if !strings.Contains(html, `<span class="count has-high" data-high="2">2</span>`) {
 		t.Error("a group tab with an open high incident must have a red counter")
 	}
 

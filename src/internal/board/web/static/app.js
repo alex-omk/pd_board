@@ -96,8 +96,8 @@
     toastTimer = setTimeout(() => (toast.hidden = true), isError ? 8000 : 3000);
   }
 
-  // "g-…!high" counts a group tab's open high incidents: its counter is red
-  // while there are any.
+  // "g-…!high" counts a group tab's high incidents (acknowledged or not): its
+  // counter is red while there are any.
   function bumpCount(key, delta) {
     const [tab, high] = key.split("!");
     const el = document.querySelector(".tab-" + tab + " .count");
@@ -117,7 +117,12 @@
   // hold incidents nobody has acknowledged yet; High also grouped ones.
   function rowTabs(tr) {
     const g = tr.dataset.group;
-    if (g) return openHigh(tr) ? [g, g + "!high", "high"] : [g];
+    if (g) {
+      const keys = [g];
+      if (tr.dataset.urgency === "high") keys.push(g + "!high");
+      if (openHigh(tr)) keys.push("high");
+      return keys;
+    }
     const keys = ["all"];
     if (tr.dataset.status === "acknowledged") keys.push("acknowledged");
     else if (tr.dataset.urgency === "high" || tr.dataset.urgency === "low") keys.push(tr.dataset.urgency);
@@ -192,7 +197,7 @@
     const ackN = kids.filter((k) => k.dataset.status !== "acknowledged").length;
     const count = gr.querySelector(".group-count");
     count.textContent = kids.length + (kids.length === 1 ? " incident" : " incidents");
-    count.classList.toggle("has-high", kids.some(openHigh));
+    count.classList.toggle("has-high", kids.some((k) => k.dataset.urgency === "high"));
     const [ackBtn, resolveBtn] = gr.querySelectorAll(".group-act");
     if (ackBtn && !ackBtn.classList.contains("busy")) {
       ackBtn.querySelector(".bulk-n").textContent = ackN;

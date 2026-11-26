@@ -93,7 +93,7 @@ type tabView struct {
 	Active          bool
 	GroupID         string // set for group tabs (they get a delete ×)
 	Pattern         string
-	HighN           int // group tabs: open high incidents (the counter turns red)
+	HighN           int // group tabs: high incidents, acknowledged or not (the counter turns red)
 }
 
 type headerView struct {
@@ -140,7 +140,7 @@ type groupRowView struct {
 	Assigned          string // the single assignee, "N people" or ""
 	AckN              int    // members that can still be acknowledged
 	SnoozeN           int    // acknowledged members (they can be snoozed)
-	HasHigh           bool   // an open high member: "N incidents" turns red
+	HasHigh           bool   // a high member, acknowledged or not: "N incidents" turns red
 	Members           []rowView
 }
 
@@ -312,7 +312,7 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, af assigneeFilter
 		for _, inc := range incidents {
 			if in(t, inc) {
 				tv.Count++
-				if t.def != nil && openHigh(inc) {
+				if t.def != nil && inc.Urgency == pagerduty.UrgencyHigh {
 					tv.HighN++
 				}
 			}
@@ -508,7 +508,7 @@ func summarizeGroup(gv *groupRowView, incidents []pagerduty.Incident, now time.T
 		if urgencyRank(inc.Urgency) > urgencyRank(gv.Urgency) {
 			gv.Urgency = inc.Urgency
 		}
-		if openHigh(inc) {
+		if inc.Urgency == pagerduty.UrgencyHigh {
 			gv.HasHigh = true
 		}
 		if inc.CreatedAt.After(newest) {
