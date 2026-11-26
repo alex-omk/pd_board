@@ -317,6 +317,11 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, af assigneeFilter
 				}
 			}
 		}
+		// An empty group tab leaves the bar until an incident lands in it
+		// again; the open one stays, with its ✎ and ×.
+		if t.def != nil && tv.Count == 0 && !tv.Active {
+			continue
+		}
 		d.Tabs = append(d.Tabs, tv)
 	}
 

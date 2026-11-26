@@ -618,6 +618,7 @@ tr.row.leaving { opacity: 0; transition: opacity .2s; }
 /* ---------- Group tabs and the Group popup ---------- */
 
 .tab-group { display: inline-flex; align-items: center; }
+.tab-group[hidden] { display: none; }
 .tab-group .tab { padding-right: 4px; }
 .tab-del { margin: 0; }
 .tab-x {

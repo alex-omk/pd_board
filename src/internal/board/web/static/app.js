@@ -107,7 +107,11 @@
       el.dataset.high = n;
       el.classList.toggle("has-high", n > 0);
     } else {
-      el.textContent = Math.max(0, (parseInt(el.textContent, 10) || 0) + delta);
+      const n = Math.max(0, (parseInt(el.textContent, 10) || 0) + delta);
+      el.textContent = n;
+      // An empty group tab leaves the bar, the open one stays (as on the server).
+      const tg = el.closest(".tab-group");
+      if (tg && !tg.classList.contains("active")) tg.hidden = n === 0;
     }
   }
 

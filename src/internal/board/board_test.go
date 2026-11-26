@@ -420,6 +420,7 @@ func TestGroupTabs(t *testing.T) {
 	disk, _ := gs.Add("Disk", "disk *")
 	cloud, _ := gs.Add("Cloud", "*5xx*|*cert*")
 	broad, _ := gs.Add("Anything D", "d*") // later group: "DB down" lands here, "Disk 80%" stays in Disk
+	empty, _ := gs.Add("Empty", "nothing matches this *")
 	gl := gs.list()
 	snap := Snapshot{Incidents: sample(), UpdatedAt: now}
 
@@ -432,10 +433,22 @@ func TestGroupTabs(t *testing.T) {
 	for _, tv := range d.Tabs {
 		keys = append(keys, tv.Key)
 	}
+	// "Empty" has no incidents, so no tab.
 	wantKeys := "all|acknowledged|high|low|g-" + disk.ID + "|g-" + cloud.ID + "|g-" + broad.ID
 	if strings.Join(keys, "|") != wantKeys {
 		t.Errorf("tab order %v", keys)
 	}
+	// While it is the open tab it stays, so it can be edited or deleted.
+	d = buildPage(snap, gl, q("g-"+empty.ID), assigneeFilter{}, 30*time.Second, time.UTC, now)
+	if c := tabCounts(d); d.ActiveTab != "g-"+empty.ID || len(d.Tabs) != 8 || c["g-"+empty.ID] != 0 || titles(d) != "" {
+		t.Errorf("open empty group tab: active %s, %d tabs, counts %v", d.ActiveTab, len(d.Tabs), c)
+	}
+	// An incident that lands in it brings the tab back.
+	more := Snapshot{Incidents: append(sample(), pagerduty.Incident{ID: "PNEW", Title: "nothing matches this one", Status: pagerduty.StatusTriggered, Urgency: pagerduty.UrgencyLow, CreatedAt: now}), UpdatedAt: now}
+	if c := tabCounts(buildPage(more, gl, q("all"), assigneeFilter{}, 30*time.Second, time.UTC, now)); c["g-"+empty.ID] != 1 {
+		t.Errorf("a group with an incident again must have its tab: %v", c)
+	}
+	d = buildPage(snap, gl, q("all"), assigneeFilter{}, 30*time.Second, time.UTC, now)
 	c := tabCounts(d)
 	if c["all"] != 0 || c["high"] != 1 || c["g-"+disk.ID] != 1 || c["g-"+cloud.ID] != 2 || c["g-"+broad.ID] != 1 {
 		t.Errorf("counts %v", c)
