@@ -7,6 +7,7 @@
 package profiles
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -95,16 +96,9 @@ func Open(path string) (*DB, error) {
 	d := &DB{sql: db, path: path, now: time.Now}
 	if err := d.migrate(); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("profiles: %s: %w", cmpOr(path, "memory"), err)
+		return nil, fmt.Errorf("profiles: %s: %w", cmp.Or(path, "memory"), err)
 	}
 	return d, nil
-}
-
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 func (d *DB) migrate() error {
@@ -257,54 +251,17 @@ func (p *Profile) Remove(id string) error {
 }
 
 // GroupMode is "tabs" (the default) or "rows".
-func (p *Profile) GroupMode() (string, error) {
-	ctx, cancel := p.ctx()
-	defer cancel()
-	var mode string
-	err := p.d.sql.QueryRowContext(ctx, `SELECT group_mode FROM profiles WHERE user_key = ?`, p.key).Scan(&mode)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ModeTabs, nil
-	}
-	if err != nil {
-		return ModeTabs, fmt.Errorf("load settings: %w", err)
-	}
-	return mode, nil
-}
+func (p *Profile) GroupMode() (string, error) { return getColumn(p, "group_mode", ModeTabs) }
 
 func (p *Profile) SetGroupMode(mode string) error {
 	if mode != ModeTabs && mode != ModeRows {
 		return fmt.Errorf("unknown group mode %q", mode)
 	}
-	ctx, cancel := p.ctx()
-	defer cancel()
-	tx, err := p.d.sql.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := p.ensure(ctx, tx); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE profiles SET group_mode = ? WHERE user_key = ?`, mode, p.key); err != nil {
-		return fmt.Errorf("save settings: %w", err)
-	}
-	return tx.Commit()
+	return p.setColumn("group_mode", mode)
 }
 
 // TimeZone is the IANA zone the user picked, or "" for Auto (the browser's).
-func (p *Profile) TimeZone() (string, error) {
-	ctx, cancel := p.ctx()
-	defer cancel()
-	var tz string
-	err := p.d.sql.QueryRowContext(ctx, `SELECT timezone FROM profiles WHERE user_key = ?`, p.key).Scan(&tz)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("load settings: %w", err)
-	}
-	return tz, nil
-}
+func (p *Profile) TimeZone() (string, error) { return getColumn(p, "timezone", "") }
 
 // SetTimeZone saves an IANA zone name ("Europe/Kyiv", "UTC"), or "" for Auto.
 func (p *Profile) SetTimeZone(tz string) error {
@@ -313,20 +270,7 @@ func (p *Profile) SetTimeZone(tz string) error {
 			return fmt.Errorf("unknown time zone %q", tz)
 		}
 	}
-	ctx, cancel := p.ctx()
-	defer cancel()
-	tx, err := p.d.sql.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := p.ensure(ctx, tx); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE profiles SET timezone = ? WHERE user_key = ?`, tz, p.key); err != nil {
-		return fmt.Errorf("save settings: %w", err)
-	}
-	return tx.Commit()
+	return p.setColumn("timezone", tz)
 }
 
 // Ping checks that the database answers (readiness probe).
@@ -343,18 +287,9 @@ const DefaultPageSize = 20
 
 // PageSize is the user's rows per page in the incident table.
 func (p *Profile) PageSize() (int, error) {
-	ctx, cancel := p.ctx()
-	defer cancel()
-	var n int
-	err := p.d.sql.QueryRowContext(ctx, `SELECT page_size FROM profiles WHERE user_key = ?`, p.key).Scan(&n)
-	if errors.Is(err, sql.ErrNoRows) {
-		return DefaultPageSize, nil
-	}
-	if err != nil {
-		return DefaultPageSize, fmt.Errorf("load settings: %w", err)
-	}
-	if !slices.Contains(PageSizes, n) {
-		return DefaultPageSize, nil
+	n, err := getColumn(p, "page_size", DefaultPageSize)
+	if err != nil || !slices.Contains(PageSizes, n) {
+		return DefaultPageSize, err
 	}
 	return n, nil
 }
@@ -367,21 +302,27 @@ func (p *Profile) SetPageSize(n int) error {
 }
 
 // OnCallSchedule is the schedule ID shown in the on-call sidebar ("" = first).
-func (p *Profile) OnCallSchedule() (string, error) {
-	ctx, cancel := p.ctx()
-	defer cancel()
-	var id string
-	err := p.d.sql.QueryRowContext(ctx, `SELECT oncall_schedule FROM profiles WHERE user_key = ?`, p.key).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("load settings: %w", err)
-	}
-	return id, nil
-}
+func (p *Profile) OnCallSchedule() (string, error) { return getColumn(p, "oncall_schedule", "") }
 
 func (p *Profile) SetOnCallSchedule(id string) error { return p.setColumn("oncall_schedule", id) }
+
+// getColumn reads one settings column (a fixed name, never user input). A
+// user who never changed a setting has no row yet and gets def; a failed
+// read returns def along with the error. It is a function, not a method like
+// setColumn, because methods can't take type parameters.
+func getColumn[T any](p *Profile, column string, def T) (T, error) {
+	ctx, cancel := p.ctx()
+	defer cancel()
+	var v T
+	err := p.d.sql.QueryRowContext(ctx, `SELECT `+column+` FROM profiles WHERE user_key = ?`, p.key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return def, nil
+	}
+	if err != nil {
+		return def, fmt.Errorf("load settings: %w", err)
+	}
+	return v, nil
+}
 
 // setColumn writes one settings column (a fixed name, never user input).
 func (p *Profile) setColumn(column string, value any) error {
@@ -404,37 +345,13 @@ func (p *Profile) setColumn(column string, value any) error {
 var teamIDRe = regexp.MustCompile(`^[A-Za-z0-9]{1,32}$`)
 
 // Teams is the user's team choice: "" (default), "all", "mine" or IDs "T1,T2".
-func (p *Profile) Teams() (string, error) {
-	ctx, cancel := p.ctx()
-	defer cancel()
-	var v string
-	err := p.d.sql.QueryRowContext(ctx, `SELECT teams FROM profiles WHERE user_key = ?`, p.key).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("load settings: %w", err)
-	}
-	return v, nil
-}
+func (p *Profile) Teams() (string, error) { return getColumn(p, "teams", "") }
 
 // MaxAssigneesLen caps the saved "Assigned to" filter.
 const MaxAssigneesLen = 32 << 10
 
 // Assignees is the user's "Assigned to" filter as the board saved it.
-func (p *Profile) Assignees() (string, error) {
-	ctx, cancel := p.ctx()
-	defer cancel()
-	var v string
-	err := p.d.sql.QueryRowContext(ctx, `SELECT assignees FROM profiles WHERE user_key = ?`, p.key).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("load settings: %w", err)
-	}
-	return v, nil
-}
+func (p *Profile) Assignees() (string, error) { return getColumn(p, "assignees", "") }
 
 func (p *Profile) SetAssignees(v string) error {
 	if len(v) > MaxAssigneesLen {
@@ -450,15 +367,9 @@ const maxTabKeys = MaxGroups + 20
 
 // TabOrder is the order the user put the tabs in (tab keys), nil = default.
 func (p *Profile) TabOrder() ([]string, error) {
-	ctx, cancel := p.ctx()
-	defer cancel()
-	var v string
-	err := p.d.sql.QueryRowContext(ctx, `SELECT tab_order FROM profiles WHERE user_key = ?`, p.key).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) || v == "" {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("load settings: %w", err)
+	v, err := getColumn(p, "tab_order", "")
+	if err != nil || v == "" {
+		return nil, err
 	}
 	return strings.Split(v, ","), nil
 }

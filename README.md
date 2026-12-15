@@ -129,6 +129,10 @@ services if the policies carry no team); everything the credential sees for All 
 - A **month calendar** with each day's on-call person (initials, a colour per person, the
   exact shifts on hover). ‹ › change the month (PagerDuty gives up to 90 days ahead); with
   several schedules a list picks one, saved in the profile.
+- Both panels fold by their header row (the chevron, or anywhere but the links, ‹ › and
+  the list): On call now keeps its title and schedule, the calendar shows "Calendar" and
+  the month. Which are folded is remembered in this browser (the `pdboard_side` cookie,
+  which the server reads, so the auto-refresh doesn't make them blink).
 - Times follow the user's time zone. Answers are cached per credential for 3 minutes.
 - Needs `oncalls.read`, `schedules.read` and `escalation_policies.read`: a read-only account key has them; the
   PagerDuty OAuth app must have these scopes (users sign in again after adding them).

@@ -184,13 +184,13 @@ func run(log *slog.Logger) error {
 func checkPDKey(apiURL string) func(context.Context, string) error {
 	return func(ctx context.Context, key string) error {
 		err := pagerduty.NewClient(apiURL, key, nil).CheckAccess(ctx)
-		var apiErr *pagerduty.APIError
-		switch {
-		case err == nil:
+		if err == nil {
 			return nil
-		case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized:
+		}
+		switch pagerduty.StatusCode(err) {
+		case http.StatusUnauthorized:
 			return errors.New("PagerDuty rejected this key.")
-		case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden:
+		case http.StatusForbidden:
 			return errors.New("This key isn't allowed to read incidents.")
 		default:
 			return fmt.Errorf("Couldn't check the key with PagerDuty: %v", err)

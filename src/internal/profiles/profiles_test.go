@@ -108,7 +108,7 @@ func TestMaxGroups(t *testing.T) {
 	db, _ := Open("")
 	defer db.Close()
 	p := db.For("local:oncall", "oncall")
-	for i := 0; i < MaxGroups; i++ {
+	for range MaxGroups {
 		if _, err := p.Add("G", "x*"); err != nil {
 			t.Fatal(err)
 		}
@@ -248,6 +248,10 @@ func TestTabOrderSetting(t *testing.T) {
 	}
 	if got, _ := p.TabOrder(); got != nil {
 		t.Errorf("cleared order = %v", got)
+	}
+	db.Close()
+	if _, err := p.TabOrder(); err == nil {
+		t.Error("a database error must be returned, not read as the default order")
 	}
 }
 

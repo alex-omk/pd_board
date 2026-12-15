@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,8 +44,8 @@ type PeopleCache struct {
 
 func NewPeopleCache(f PeopleFetcher) *PeopleCache {
 	return &PeopleCache{f: f,
-		users:    newSWR[[]pagerduty.User](teamsTTL, onCallErrorTTL),
-		policies: newSWR[[]pagerduty.EscalationPolicy](teamsTTL, onCallErrorTTL)}
+		users:    newSWR[[]pagerduty.User](teamsTTL, cacheErrorTTL),
+		policies: newSWR[[]pagerduty.EscalationPolicy](teamsTTL, cacheErrorTTL)}
 }
 
 // Users are the people of the teams (nil = everyone), up to 500.
@@ -82,14 +83,14 @@ type reassignOptions struct {
 // handleReassignOptions lists who the picker offers for the user's teams.
 func (s *Server) handleReassignOptions(w http.ResponseWriter, r *http.Request) {
 	if !s.reassignEnabled() {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Reassigning is not available"})
+		writeError(w, http.StatusNotImplemented, "Reassigning is not available")
 		return
 	}
 	st := s.Settings(r)
 	sel, _ := s.teamSelection(r.Context(), st)
 	// Not tied to the request: a list the user stopped waiting for still
 	// lands in the cache for the next open.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), detailsTimeout)
+	ctx, cancel := detached(r.Context(), detailsTimeout)
 	defer cancel()
 
 	out := reassignOptions{PeopleLabel: map[string]string{"mine": "My teams", "custom": "Selected teams"}[sel.Mode]}
@@ -116,7 +117,7 @@ func (s *Server) handleReassignOptions(w http.ResponseWriter, r *http.Request) {
 	out.People = []reassignOption{}
 	for _, u := range users {
 		if !onCall[u.ID] { // listed under "On call now" already
-			out.People = append(out.People, reassignOption{ID: u.ID, Name: cmpOr(u.Name, u.ID)})
+			out.People = append(out.People, reassignOption{ID: u.ID, Name: cmp.Or(u.Name, u.ID)})
 		}
 	}
 	sortByName(out.People)
@@ -126,7 +127,7 @@ func (s *Server) handleReassignOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Policies = []reassignOption{}
 	for _, ep := range eps {
-		out.Policies = append(out.Policies, reassignOption{ID: ep.ID, Name: cmpOr(ep.Name, ep.ID)})
+		out.Policies = append(out.Policies, reassignOption{ID: ep.ID, Name: cmp.Or(ep.Name, ep.ID)})
 	}
 	sortByName(out.Policies)
 	writeJSON(w, http.StatusOK, out)
@@ -159,37 +160,35 @@ func (s *Server) onCallOptions(ctx context.Context, st Settings, teamIDs []strin
 		if o.EscalationLevel > 0 {
 			tag = "L" + strconv.Itoa(o.EscalationLevel)
 		}
-		out = append(out, reassignOption{ID: o.User.ID, Name: cmpOr(o.User.Summary, o.User.ID), Tag: tag})
+		out = append(out, reassignOption{ID: o.User.ID, Name: cmp.Or(o.User.Summary, o.User.ID), Tag: tag})
 	}
 	if next != nil && next.User.ID != "" && !seen[next.User.ID] {
-		out = append(out, reassignOption{ID: next.User.ID, Name: cmpOr(next.User.Summary, next.User.ID), Tag: "next"})
+		out = append(out, reassignOption{ID: next.User.ID, Name: cmp.Or(next.User.Summary, next.User.ID), Tag: "next"})
 	}
 	return out
 }
 
 func listError(err error, what, scope string) string {
-	if st := pdStatus(err); st == http.StatusForbidden || st == http.StatusUnauthorized {
+	if st := pagerduty.StatusCode(err); st == http.StatusForbidden || st == http.StatusUnauthorized {
 		return "This sign-in can't list " + what + " (a PagerDuty app needs the " + scope + " scope)."
 	}
 	return "Couldn't load " + what + " from PagerDuty."
 }
 
 func sortByName(list []reassignOption) {
-	slices.SortFunc(list, func(a, b reassignOption) int {
-		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-	})
+	slices.SortFunc(list, func(a, b reassignOption) int { return cmpFold(a.Name, b.Name) })
 }
 
 // handleReassignSearch finds people by name or email (?query=) among every
 // PagerDuty user, for people outside the selected teams.
 func (s *Server) handleReassignSearch(w http.ResponseWriter, r *http.Request) {
 	if !s.reassignEnabled() {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Reassigning is not available"})
+		writeError(w, http.StatusNotImplemented, "Reassigning is not available")
 		return
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("query"))
 	if n := utf8.RuneCountInString(q); !utf8.ValidString(q) || n < minSearchLen || n > maxSearchLen {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Type %d to %d characters", minSearchLen, maxSearchLen)})
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Type %d to %d characters", minSearchLen, maxSearchLen))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), detailsTimeout)
@@ -197,12 +196,12 @@ func (s *Server) handleReassignSearch(w http.ResponseWriter, r *http.Request) {
 	users, err := s.People.f.SearchUsers(ctx, q)
 	if err != nil {
 		s.Log.Warn("reassign: search users", "err", err)
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": listError(err, "people", "users.read")})
+		writeError(w, http.StatusBadGateway, listError(err, "people", "users.read"))
 		return
 	}
 	out := []reassignOption{}
 	for _, u := range users {
-		out = append(out, reassignOption{ID: u.ID, Name: cmpOr(u.Name, u.ID)})
+		out = append(out, reassignOption{ID: u.ID, Name: cmp.Or(u.Name, u.ID)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"people": out})
 }
@@ -223,37 +222,29 @@ type reassignResult struct {
 // to an escalation policy (policy). Each incident goes through the same
 // checks as the other actions; results are reported per incident.
 func (s *Server) handleReassign(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request"})
+	form, ok := s.batchForm(w, r, nil)
+	if !ok {
 		return
 	}
-	ids, users, policy := r.PostForm["id"], r.PostForm["user"], r.PostForm.Get("policy")
-	fail := func(status int, msg string) { writeJSON(w, status, map[string]string{"error": msg}) }
-	if s.Actions == nil {
-		fail(http.StatusNotImplemented, "Changing incidents is not available")
-		return
-	}
-	if msg := checkIDs(ids); msg != "" {
-		fail(http.StatusBadRequest, msg)
-		return
-	}
+	ids, users, policy := form["id"], form["user"], form.Get("policy")
+	fail := func(msg string) { writeError(w, http.StatusBadRequest, msg) }
 	switch {
 	case (len(users) == 0) == (policy == ""):
-		fail(http.StatusBadRequest, "Choose people or an escalation policy")
+		fail("Choose people or an escalation policy")
 		return
 	case len(users) > maxReassignUsers:
-		fail(http.StatusBadRequest, fmt.Sprintf("Choose at most %d people", maxReassignUsers))
+		fail(fmt.Sprintf("Choose at most %d people", maxReassignUsers))
 		return
 	}
 	if policy != "" && !incidentIDRe.MatchString(policy) {
-		fail(http.StatusBadRequest, "Invalid escalation policy ID")
+		fail("Invalid escalation policy ID")
 		return
 	}
 	var to pagerduty.Reassignment
 	to.PolicyID = policy
 	for _, u := range users {
 		if !incidentIDRe.MatchString(u) {
-			fail(http.StatusBadRequest, "Invalid user ID")
+			fail("Invalid user ID")
 			return
 		}
 		if !slices.Contains(to.UserIDs, u) {
@@ -263,7 +254,7 @@ func (s *Server) handleReassign(w http.ResponseWriter, r *http.Request) {
 
 	af := s.loadAssigneeFilter(s.Settings(r))
 	af.me = s.meID(r.Context())
-	keepUsers, keepNone := af.users(), af.ticked(pickNone)
+	keep := af.matcher()
 	results := eachIncident(r.Context(), ids, func(ctx context.Context, id string) reassignResult {
 		res := reassignResult{ID: id, Assignees: []reassignOption{}}
 		inc, err := s.Actions.Reassign(ctx, id, to)
@@ -275,19 +266,12 @@ func (s *Server) handleReassign(w http.ResponseWriter, r *http.Request) {
 		default:
 			res.Status = inc.Status
 			for _, a := range inc.Assignments {
-				res.Assignees = append(res.Assignees, reassignOption{ID: a.Assignee.ID, Name: cmpOr(a.Assignee.Summary, a.Assignee.ID)})
+				res.Assignees = append(res.Assignees, reassignOption{ID: a.Assignee.ID, Name: cmp.Or(a.Assignee.Summary, a.Assignee.ID)})
 			}
-			res.Hidden = af.active() > 0 && !af.keep(keepUsers, keepNone, inc)
+			res.Hidden = !keep(inc)
 		}
 		return res
 	})
 
-	failed := 0
-	for _, res := range results {
-		if res.Error != "" {
-			failed++
-		}
-	}
-	s.Log.Info("reassign", "count", len(ids), "failed", failed, "users", to.UserIDs, "policy", to.PolicyID)
-	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+	replyBatch(s, w, "reassign", results, "users", to.UserIDs, "policy", to.PolicyID)
 }

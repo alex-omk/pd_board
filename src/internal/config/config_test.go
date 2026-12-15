@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -29,9 +30,7 @@ func TestLoad(t *testing.T) {
 func TestLoadErrors(t *testing.T) {
 	base := func(extra map[string]string) func(string) string {
 		m := map[string]string{"BOARD_USERNAME": "u", "BOARD_PASSWORD": "p"}
-		for k, v := range extra {
-			m[k] = v
-		}
+		maps.Copy(m, extra)
 		return env(m)
 	}
 	if _, err := load(env(nil)); err == nil {

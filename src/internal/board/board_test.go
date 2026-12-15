@@ -554,7 +554,7 @@ func TestGroupEdit(t *testing.T) {
 	disk, _ := gs.Add("Disk", "Disk *")
 
 	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
-	if !strings.Contains(html, `class="tab-x group-edit" data-id="`+disk.ID+`" data-name="Disk" data-pattern="Disk *"`) {
+	if !strings.Contains(html, `class="tab-x group-edit" aria-haspopup="dialog" aria-expanded="false" data-id="`+disk.ID+`" data-name="Disk" data-pattern="Disk *"`) {
 		t.Error("group tab must have an edit button with its name and pattern")
 	}
 
@@ -631,7 +631,7 @@ func TestBulk(t *testing.T) {
 	srv.Actions = actions
 
 	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
-	for _, want := range []string{`class="bulk-bar" hidden`, `class="select-all"`, `class="row-select" aria-label="Select #1 DB down"`, `data-action="acknowledge"`, `data-action="resolve"`} {
+	for _, want := range []string{`class="bulk-bar" hidden`, `class="select-all" autocomplete="off"`, `class="row-select" autocomplete="off" aria-label="Select #1 DB down"`, `data-action="acknowledge"`, `data-action="resolve"`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("index missing %q", want)
 		}

@@ -5,6 +5,7 @@ package board
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -114,9 +115,7 @@ func (p *Poller) Want(ctx context.Context, user string, teamIDs []string) {
 	}
 	key := "*"
 	if teamIDs != nil {
-		ids := slices.Clone(teamIDs)
-		slices.Sort(ids)
-		key = strings.Join(ids, ",")
+		key = teamKey(teamIDs)
 	}
 	p.wantMu.Lock()
 	p.wants[user] = want{key: key, at: time.Now()}
@@ -126,7 +125,7 @@ func (p *Poller) Want(ctx context.Context, user string, teamIDs []string) {
 		return
 	}
 	// Not tied to the page: if the user leaves, the fetch still completes.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wantWait)
+	ctx, cancel := detached(ctx, wantWait)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
@@ -161,17 +160,14 @@ func (p *Poller) wantedTeams() (ids []string, all, none bool) {
 			all = true
 			continue
 		}
-		for _, id := range strings.Split(w.key, ",") {
+		for id := range strings.SplitSeq(w.key, ",") {
 			set[id] = true
 		}
 	}
 	if all {
 		return nil, true, false
 	}
-	for id := range set {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
+	ids = slices.Sorted(maps.Keys(set))
 	return ids, false, len(ids) == 0
 }
 
@@ -248,12 +244,6 @@ func (p *Poller) refresh(ctx context.Context) {
 	start := time.Now()
 	incidents, err := p.lister.ListIncidents(ctx, opts)
 	now := time.Now()
-	if err == nil && p.followTeams {
-		p.wantMu.Lock()
-		p.covered = cov
-		p.wantMu.Unlock()
-	}
-
 	if err != nil {
 		if ctx.Err() == context.Canceled {
 			return // shutting down
@@ -271,6 +261,13 @@ func (p *Poller) refresh(ctx context.Context) {
 	p.mu.Lock()
 	p.snap = Snapshot{Incidents: incidents, UpdatedAt: now}
 	p.mu.Unlock()
+	if p.followTeams {
+		// Only now: a page that finds its teams covered reads the snapshot
+		// right away, so it must already hold them.
+		p.wantMu.Lock()
+		p.covered = cov
+		p.wantMu.Unlock()
+	}
 	p.readyOnce.Do(func() { close(p.ready) })
 	p.log.Info("refreshed incidents", "count", len(incidents), "took", now.Sub(start).Round(time.Millisecond))
 }

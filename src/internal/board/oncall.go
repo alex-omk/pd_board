@@ -1,12 +1,14 @@
 package board
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,12 +24,12 @@ import (
 // minutes.
 
 const (
-	onCallTTL      = 3 * time.Minute
-	onCallErrorTTL = 30 * time.Second // retry failures sooner, but not on every page load
-	onCallTimeout  = 6 * time.Second
-	onCallAhead    = 90 * 24 * time.Hour // PagerDuty's limit for future on-calls
-	nextWindow     = 14 * 24 * time.Hour // how far to look for "next"
-	chipColors     = 6
+	onCallTTL     = 3 * time.Minute
+	cacheErrorTTL = 30 * time.Second // every cache retries failures sooner, but not on every page load
+	onCallTimeout = 6 * time.Second
+	onCallAhead   = 90 * 24 * time.Hour // PagerDuty's limit for future on-calls
+	nextWindow    = 14 * 24 * time.Hour // how far to look for "next"
+	chipColors    = 6
 )
 
 // OnCallFetcher reads schedules, escalation policies, services and on-call
@@ -61,8 +63,8 @@ func NewOnCallCache(f OnCallFetcher, log *slog.Logger) *OnCallCache {
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &OnCallCache{f: f, log: log,
-		sources: newSWR[[]onCallSource](onCallTTL, onCallErrorTTL),
-		oncalls: newSWR[[]pagerduty.OnCall](onCallTTL, onCallErrorTTL)}
+		sources: newSWR[[]onCallSource](onCallTTL, cacheErrorTTL),
+		oncalls: newSWR[[]pagerduty.OnCall](onCallTTL, cacheErrorTTL)}
 }
 
 // Sources lists what the sidebar can show for the teams (nil = all),
@@ -146,7 +148,7 @@ func (c *OnCallCache) findSources(ctx context.Context, teamIDs []string) ([]onCa
 		}
 	}
 	for _, s := range tagged {
-		addSchedule(s.ID, cmpOr(s.Name, s.Summary), s.HTMLURL)
+		addSchedule(s.ID, cmp.Or(s.Name, s.Summary), s.HTMLURL)
 	}
 	c.log.Info("on-call sources", "teams", teamIDs, "escalation_policies", len(eps), "policies_via_services", viaServices,
 		"schedules", len(schedules), "tagged_schedules", len(tagged))
@@ -191,6 +193,29 @@ type onCallView struct {
 	NextURL     string // empty past PagerDuty's 90 days
 	Weeks       [][]calDay
 	Legend      []legendItem
+	NowClosed   bool // On call now folded by the user (sideCookie)
+	CalClosed   bool // the calendar folded by the user
+}
+
+// sideCookie is set by /static/app.js to the sidebar panels the user folded
+// ("oncall", "calendar", joined by "."), so every page renders them folded
+// and the auto-refresh doesn't make them blink.
+const sideCookie = "pdboard_side"
+
+// foldPanels folds the panels the request's cookie names.
+func (v *onCallView) foldPanels(r *http.Request) {
+	c, err := r.Cookie(sideCookie)
+	if err != nil {
+		return
+	}
+	for p := range strings.SplitSeq(c.Value, ".") {
+		switch p {
+		case "oncall":
+			v.NowClosed = true
+		case "calendar":
+			v.CalClosed = true
+		}
+	}
 }
 
 type scheduleOption struct {
@@ -226,7 +251,7 @@ type legendItem struct {
 
 func initials(name string) string {
 	var out []rune
-	for _, w := range strings.Fields(name) {
+	for w := range strings.FieldsSeq(name) {
 		r := []rune(w)
 		if len(r) > 0 && len(out) < 2 {
 			out = append(out, r[0])
@@ -243,23 +268,14 @@ func colorOf(userID string) int {
 }
 
 func humanIn(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return "in <1m"
-	case d < time.Hour:
-		return fmt.Sprintf("in %dm", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("in %dh %dm", int(d.Hours()), int(d.Minutes())%60)
-	default:
-		return fmt.Sprintf("in %dd %dh", int(d.Hours())/24, int(d.Hours())%24)
-	}
+	return "in " + cmp.Or(spanText(d), "<1m")
 }
 
 // shortTime: "15:00" today, "Mon 09:00" within a week, else "Nov 30 09:00".
 func shortTime(t, now time.Time, loc *time.Location) string {
 	t, now = t.In(loc), now.In(loc)
 	switch {
-	case t.Year() == now.Year() && t.YearDay() == now.YearDay():
+	case sameDay(t, now):
 		return t.Format("15:04")
 	case t.Sub(now) < 6*24*time.Hour && t.After(now):
 		return t.Format("Mon 15:04")
@@ -310,48 +326,40 @@ func onCallNow(upcoming []pagerduty.OnCall, now time.Time) (cur []pagerduty.OnCa
 		cur = append(cur, o)
 	}
 	slices.SortStableFunc(cur, func(a, b pagerduty.OnCall) int { return a.EscalationLevel - b.EscalationLevel })
-	low := lowestLevel(upcoming)
-	slices.SortFunc(low, func(a, b pagerduty.OnCall) int {
-		if a.Start == nil || b.Start == nil {
-			return 0
-		}
-		return a.Start.Compare(*b.Start)
-	})
-	for i := range low {
-		if low[i].Start != nil && low[i].Start.After(now) {
-			return cur, &low[i]
+	// The earliest shift that starts later (one without a start can't be next).
+	for _, o := range lowestLevel(upcoming) {
+		if o.Start != nil && o.Start.After(now) && (next == nil || o.Start.Before(*next.Start)) {
+			next = &o
 		}
 	}
-	return cur, nil
+	return cur, next
 }
 
 func onCallError(err error) string {
-	var apiErr *pagerduty.APIError
-	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusForbidden || apiErr.StatusCode == http.StatusUnauthorized) {
+	if pd := pagerduty.StatusCode(err); pd == http.StatusForbidden || pd == http.StatusUnauthorized {
 		return "This sign-in can't read on-call schedules. A PagerDuty app needs the oncalls.read, schedules.read and escalation_policies.read scopes."
 	}
 	return "Couldn't load on-call from PagerDuty."
+}
+
+// personOf is someone on call, as the sidebar lists them.
+func personOf(o pagerduty.OnCall) onCallPerson {
+	return onCallPerson{Name: o.User.Summary, Initials: initials(o.User.Summary), Color: colorOf(o.User.ID), Level: o.EscalationLevel}
 }
 
 // buildOnCall assembles the sidebar for the selected schedule and month.
 // base is the current page URL; schedule and month links add sched= / cal=.
 // With cachedOnly it returns nil, false if any part isn't cached yet (the
 // page then loads the sidebar separately); nothing is asked of PagerDuty.
-func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]string, base string, loc *time.Location, now time.Time, teamIDs []string, cachedOnly bool) (*onCallView, bool) {
+func (s *Server) buildOnCall(ctx context.Context, st Settings, q url.Values, base string, loc *time.Location, now time.Time, teamIDs []string, cachedOnly bool) (*onCallView, bool) {
 	if s.OnCall == nil {
 		return nil, false
 	}
 	// Not tied to the browser request: if the user reloads or navigates away
 	// mid-fetch, the answer still lands in the cache for the next page load.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onCallTimeout)
+	ctx, cancel := detached(ctx, onCallTimeout)
 	defer cancel()
 	v := &onCallView{}
-	get := func(k string) string {
-		if vs := q[k]; len(vs) > 0 {
-			return vs[0]
-		}
-		return ""
-	}
 
 	schedules, err := s.OnCall.Sources(ctx, teamIDs, cachedOnly)
 	if errors.Is(err, errNotCached) {
@@ -372,18 +380,18 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 	// Month shown: ?cal=2026-11, else the current one.
 	cur := now.In(loc)
 	first := time.Date(cur.Year(), cur.Month(), 1, 0, 0, 0, 0, loc)
-	if m, err := time.ParseInLocation("2006-01", get("cal"), loc); err == nil {
+	if m, err := time.ParseInLocation("2006-01", q.Get("cal"), loc); err == nil {
 		first = m
 	}
 	next := first.AddDate(0, 1, 0)
 	calParam := first.Format("2006-01")
 	for _, sc := range schedules {
 		v.Schedules = append(v.Schedules, scheduleOption{
-			ID: sc.ID, Name: cmpOr(sc.Name, sc.ID), Selected: sc.ID == sel.ID,
+			ID: sc.ID, Name: cmp.Or(sc.Name, sc.ID), Selected: sc.ID == sel.ID,
 			URL: withParam(withParam(base, "sched", sc.ID), "cal", calParam),
 		})
 	}
-	v.Schedule, v.ScheduleURL = cmpOr(sel.Name, sel.ID), sel.HTMLURL
+	v.Schedule, v.ScheduleURL = cmp.Or(sel.Name, sel.ID), sel.HTMLURL
 	v.Month = first.Format("January 2006")
 	v.PrevURL = withParam(base, "cal", first.AddDate(0, -1, 0).Format("2006-01"))
 	if next.Before(now.Add(onCallAhead)) {
@@ -414,15 +422,16 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 	}
 	onNow, onNext := onCallNow(upcoming, now)
 	for _, o := range onNow {
-		p := onCallPerson{Name: o.User.Summary, Initials: initials(o.User.Summary), Color: colorOf(o.User.ID), Level: o.EscalationLevel}
+		p := personOf(o)
 		if o.End != nil {
 			p.Until, p.In = shortTime(*o.End, now, loc), humanIn(o.End.Sub(now))
 		}
 		v.Now = append(v.Now, p)
 	}
-	if o := onNext; o != nil {
-		v.Next = &onCallPerson{Name: o.User.Summary, Initials: initials(o.User.Summary), Color: colorOf(o.User.ID),
-			Level: o.EscalationLevel, From: shortTime(*o.Start, now, loc)}
+	if onNext != nil {
+		p := personOf(*onNext)
+		p.From = shortTime(*onNext.Start, now, loc)
+		v.Next = &p
 	}
 
 	// Calendar: the month's shifts, lowest level only.
@@ -435,8 +444,16 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 		v.Error = onCallError(monthErr)
 		return v, true
 	}
-	month = lowestLevel(month)
-	legend := map[string]bool{}
+	v.Weeks, v.Legend = calendar(lowestLevel(month), first, next, cur, loc)
+	return v, true
+}
+
+// calendar lays out the month [first, next) in weeks from Monday: each day
+// shows up to two people's initials (+N more) and every shift on hover. The
+// legend lists the people on call in the month, in order of appearance.
+// cur is today in loc.
+func calendar(month []pagerduty.OnCall, first, next, cur time.Time, loc *time.Location) (weeks [][]calDay, legend []legendItem) {
+	inLegend := map[string]bool{}
 	start := first.AddDate(0, 0, -((int(first.Weekday()) + 6) % 7)) // Monday of the first week
 	for wk := start; wk.Before(next); wk = wk.AddDate(0, 0, 7) {
 		var week []calDay
@@ -444,7 +461,7 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 			day := wk.AddDate(0, 0, i)
 			end := day.AddDate(0, 0, 1)
 			cd := calDay{Day: day.Day(), Out: day.Month() != first.Month(),
-				Today: day.Year() == cur.Year() && day.YearDay() == cur.YearDay()}
+				Today: sameDay(day, cur)}
 			var lines []string
 			users := map[string]bool{}
 			for _, o := range month {
@@ -472,22 +489,15 @@ func (s *Server) buildOnCall(ctx context.Context, st Settings, q map[string][]st
 				} else {
 					cd.More++
 				}
-				if !cd.Out && !legend[o.User.ID] {
-					legend[o.User.ID] = true
-					v.Legend = append(v.Legend, legendItem{Name: o.User.Summary, Color: colorOf(o.User.ID)})
+				if !cd.Out && !inLegend[o.User.ID] {
+					inLegend[o.User.ID] = true
+					legend = append(legend, legendItem{Name: o.User.Summary, Color: colorOf(o.User.ID)})
 				}
 			}
 			cd.Title = strings.Join(lines, "\n")
 			week = append(week, cd)
 		}
-		v.Weeks = append(v.Weeks, week)
+		weeks = append(weeks, week)
 	}
-	return v, true
-}
-
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
+	return weeks, legend
 }

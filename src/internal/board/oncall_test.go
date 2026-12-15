@@ -220,6 +220,54 @@ func TestOnCallInterruptedNotCached(t *testing.T) {
 	}
 }
 
+// On call now and the calendar render folded as the browser's cookie says,
+// both in GET /oncall and in the page that carries the sidebar inline.
+func TestSidePanelsFold(t *testing.T) {
+	f := &fakeOnCall{
+		schedules: []pagerduty.Schedule{{ID: "S1", Name: "Primary"}},
+		oncalls:   []pagerduty.OnCall{shift("U1", "Taras Shevchuk", "S1", 1, "2026-11-16T09:00:00Z", "2026-11-30T09:00:00Z")},
+	}
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	srv.OnCall = NewOnCallCache(f, nil)
+	const (
+		nowOpen  = `<section class="side-card" data-panel="oncall">`
+		nowShut  = `<section class="side-card closed" data-panel="oncall">`
+		calOpen  = `<section class="side-card" data-panel="calendar">`
+		calShut  = `<section class="side-card closed" data-panel="calendar">`
+		nowAria  = `aria-expanded="true" aria-label="On call now"`
+		nowAriaX = `aria-expanded="false" aria-label="On call now"`
+	)
+	get := func(path, cookie string) string {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		if cookie != "" {
+			r.Header.Set("Cookie", sideCookie+"="+cookie)
+		}
+		_, body := do(srv, r)
+		return body
+	}
+	for _, tc := range []struct {
+		cookie string
+		want   []string
+	}{
+		{"", []string{nowOpen, calOpen, nowAria}},
+		{"calendar", []string{nowOpen, calShut, nowAria}},
+		{"oncall.calendar", []string{nowShut, calShut, nowAriaX}},
+		{"oncall.junk", []string{nowShut, calOpen, nowAriaX}},
+		{"junk", []string{nowOpen, calOpen, nowAria}},
+	} {
+		frag := get("/oncall?base=%2F&cal=2026-11", tc.cookie)
+		page := get("/?cal=2026-11", tc.cookie) // cached by now: inline
+		for _, w := range tc.want {
+			if !strings.Contains(frag, w) {
+				t.Errorf("cookie %q: /oncall lacks %s", tc.cookie, w)
+			}
+			if !strings.Contains(page, w) {
+				t.Errorf("cookie %q: page lacks %s", tc.cookie, w)
+			}
+		}
+	}
+}
+
 // The page only links the sidebar; GET /oncall renders it.
 func TestOnCallLoadedSeparately(t *testing.T) {
 	f := &fakeOnCall{
@@ -245,5 +293,22 @@ func TestOnCallLoadedSeparately(t *testing.T) {
 	if strings.Contains(html, "data-side-url") || !strings.Contains(html, "Taras Shevchuk") ||
 		!strings.Contains(html, `href="/?tab=low&amp;cal=2026-10"`) || f.calls != calls {
 		t.Errorf("cached sidebar must be inline (%d new calls)", f.calls-calls)
+	}
+}
+
+// A shift without a start must not hide the earliest next one.
+func TestOnCallNowNextSkipsMissingStart(t *testing.T) {
+	at := *ts("2026-11-20T10:00:00Z")
+	noStart := shift("U9", "No Start", "S1", 1, "", "2026-11-20T18:00:00Z")
+	noStart.Start = nil
+	upcoming := []pagerduty.OnCall{
+		shift("U1", "Now", "S1", 1, "2026-11-20T09:00:00Z", "2026-11-20T11:00:00Z"),
+		shift("U2", "Later", "S1", 1, "2026-11-20T12:00:00Z", "2026-11-20T13:00:00Z"),
+		noStart,
+		shift("U3", "Sooner", "S1", 1, "2026-11-20T11:00:00Z", "2026-11-20T12:00:00Z"),
+	}
+	_, next := onCallNow(upcoming, at)
+	if next == nil || next.User.ID != "U3" {
+		t.Errorf("next = %+v, want U3 (starts 11:00)", next)
 	}
 }

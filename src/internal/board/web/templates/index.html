@@ -68,7 +68,7 @@
     <a href="{{.URL}}" class="tab tab-{{.Key}}{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}} title="Pattern: {{.Pattern}}" draggable="false">
       {{.Label}} <span class="count{{if .HighN}} has-high{{end}}" data-high="{{.HighN}}">{{.Count}}</span>
     </a>
-    <button type="button" class="tab-x group-edit" data-id="{{.GroupID}}" data-name="{{.Label}}" data-pattern="{{.Pattern}}" title="Edit group" aria-label="Edit group {{.Label}}">{{template "icon-edit"}}</button>
+    <button type="button" class="tab-x group-edit" aria-haspopup="dialog" aria-expanded="false" data-id="{{.GroupID}}" data-name="{{.Label}}" data-pattern="{{.Pattern}}" title="Edit group" aria-label="Edit group {{.Label}}">{{template "icon-edit"}}</button>
     <form method="post" action="/groups/{{.GroupID}}/delete" class="tab-del">
       <input type="hidden" name="back" value="{{$.Self}}">
       <button type="submit" class="tab-x" title="Delete group" aria-label="Delete group {{.Label}}">&times;</button>
@@ -111,7 +111,7 @@
   <table class="incidents">
     <thead>
       <tr>
-        {{if .ActionsEnabled}}<th class="col-select"><label class="select-hit"><input type="checkbox" class="select-all" aria-label="Select all incidents in this tab"></label></th>{{end}}
+        {{if .ActionsEnabled}}<th class="col-select"><label class="select-hit"><input type="checkbox" class="select-all" autocomplete="off" aria-label="Select all incidents in this tab"></label></th>{{end}}
         {{range .Headers}}
         <th{{if .Class}} class="{{.Class}}"{{end}}{{if .AriaSort}} aria-sort="{{.AriaSort}}"{{end}}>
           {{if .URL}}<a class="sort{{if .Indicator}} sorted{{end}}" href="{{.URL}}">{{.Label}}<span class="sort-ind" aria-hidden="true">{{or .Indicator "↕"}}</span></a>{{else}}{{.Label}}{{end}}
@@ -124,7 +124,7 @@
     {{range .Items}}
     {{if .Group}}{{with .Group}}
       <tr class="group-row" data-group-row="{{.ID}}" tabindex="0" aria-expanded="false" aria-label="Group {{.Name}}, {{len .Members}} incidents">
-        {{if $.ActionsEnabled}}<td class="select"><label class="select-hit"><input type="checkbox" class="group-select" aria-label="Select all incidents in group {{.Name}}"></label></td>{{end}}
+        {{if $.ActionsEnabled}}<td class="select"><label class="select-hit"><input type="checkbox" class="group-select" autocomplete="off" aria-label="Select all incidents in group {{.Name}}"></label></td>{{end}}
         <td><span class="urgency urgency-{{.Urgency}}">{{.Urgency}}</span></td>
         <td class="title">
           <div class="group-head">
@@ -139,7 +139,7 @@
             <button type="button" class="act act-snooze snooze-btn group-snooze" aria-haspopup="menu" aria-expanded="false"{{if not .SnoozeN}} hidden{{end}}>{{template "icon-zzz"}}<span class="act-label">Snooze</span> <span class="bulk-n">{{.SnoozeN}}</span></button>
             {{end}}
             {{if $.ReassignEnabled}}<button type="button" class="act act-reassign reassign-btn group-reassign" aria-haspopup="dialog" aria-expanded="false">{{template "icon-user-share"}}<span class="act-label">Reassign</span> <span class="bulk-n">{{len .Members}}</span></button>{{end}}
-            <button type="button" class="act act-group group-edit" data-id="{{.ID}}" data-name="{{.Name}}" data-pattern="{{.Pattern}}" title="Edit group">{{template "icon-edit"}}Edit</button>
+            <button type="button" class="act act-group group-edit" aria-haspopup="dialog" aria-expanded="false" data-id="{{.ID}}" data-name="{{.Name}}" data-pattern="{{.Pattern}}" title="Edit group">{{template "icon-edit"}}Edit</button>
             <form method="post" action="/groups/{{.ID}}/delete" class="ungroup-form">
               <input type="hidden" name="back" value="{{$.Self}}">
               <button type="submit" class="act act-group" title="Delete the group; its incidents become normal rows">{{template "icon-x"}}Ungroup</button>
@@ -207,7 +207,7 @@
 </dialog>
 {{define "incident-row"}}{{$p := .Page}}{{with .Row}}
       <tr class="row{{if .Parent}} child{{end}}" data-incident="{{.ID}}" data-status="{{.Status}}" data-urgency="{{.Urgency}}" data-group="{{.Group}}"{{if .Parent}} data-parent="{{.Parent}}" hidden{{end}}{{if .URL}} data-url="{{.URL}}"{{end}} data-assignees="{{range $i, $a := .Assignees}}{{if $i}} {{end}}{{$a.ID}}{{end}}" tabindex="0" aria-label="Show details: {{.Title}}">
-        {{if $p.ActionsEnabled}}<td class="select"><label class="select-hit"><input type="checkbox" class="row-select" aria-label="Select #{{.Number}} {{.Title}}"></label></td>{{end}}
+        {{if $p.ActionsEnabled}}<td class="select"><label class="select-hit"><input type="checkbox" class="row-select" autocomplete="off" aria-label="Select #{{.Number}} {{.Title}}"></label></td>{{end}}
         <td><span class="urgency urgency-{{.Urgency}}">{{.Urgency}}</span></td>
         <td class="title">
           <div><span class="title-text">{{.Title}}</span>{{if .Number}}<span class="num">#{{.Number}}</span>{{end}}</div>
@@ -231,7 +231,7 @@
             <button type="button" class="act act-reassign reassign-btn" aria-haspopup="dialog" aria-expanded="false">{{template "icon-user-share"}}<span class="act-label">Reassign</span></button>
             {{end}}
             {{if .GroupPattern}}
-            <button type="button" class="act act-group group-btn" data-pattern="{{.GroupPattern}}" data-name="{{.GroupName}}" title="Group incidents with a similar title">{{template "icon-group"}}Group</button>
+            <button type="button" class="act act-group group-btn" aria-haspopup="dialog" aria-expanded="false" data-pattern="{{.GroupPattern}}" data-name="{{.GroupName}}" title="Group incidents with a similar title">{{template "icon-group"}}Group</button>
             {{end}}
           </div>
         </td>
@@ -303,9 +303,11 @@
   <section class="side-card"><h2 class="side-title">{{template "icon-phone"}}On call</h2><p class="side-note">{{.Error}}</p></section>
   {{end}}
   {{if .Schedule}}
-  <section class="side-card">
+  <section class="side-card{{if .NowClosed}} closed{{end}}" data-panel="oncall">
     <h2 class="side-title">{{template "icon-phone"}}On call now
-      <span class="side-sub">{{if .ScheduleURL}}<a href="{{.ScheduleURL}}" target="_blank" rel="noopener">{{.Schedule}}</a>{{else}}{{.Schedule}}{{end}}</span></h2>
+      <span class="side-sub">{{if .ScheduleURL}}<a href="{{.ScheduleURL}}" target="_blank" rel="noopener">{{.Schedule}}</a>{{else}}{{.Schedule}}{{end}}</span>
+      <button type="button" class="side-fold" aria-expanded="{{not .NowClosed}}" aria-label="On call now">{{template "icon-chevron-down"}}</button></h2>
+    <div class="side-body">
     {{range .Now}}
     <div class="who"><span class="av c{{.Color}}">{{.Initials}}</span>
       <span class="who-text">{{.Name}}{{if .Until}}<span class="muted">until {{.Until}} · {{.In}}</span>{{end}}</span>
@@ -315,9 +317,13 @@
     <div class="who next"><span class="av c{{.Color}}">{{.Initials}}</span>
       <span class="who-text">{{.Name}}<span class="muted">from {{.From}}</span></span><span class="lvl lvl-next">next</span></div>
     {{end}}
+    </div>
   </section>
   {{if .Weeks}}
-  <section class="side-card">
+  <section class="side-card{{if .CalClosed}} closed{{end}}" data-panel="calendar">
+    <h2 class="side-title cal-folded">{{template "icon-calendar"}}Calendar<span class="side-sub">{{.Month}}</span>
+      <button type="button" class="side-fold" aria-expanded="false" aria-label="Calendar">{{template "icon-chevron-down"}}</button></h2>
+    <div class="side-body">
     <div class="cal-head">
       <span class="cal-nav">
         <a class="cal-arrow" href="{{.PrevURL}}" aria-label="Previous month">‹</a>
@@ -329,6 +335,7 @@
         {{range .Schedules}}<option value="{{.URL}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}
       </select>
       {{end}}
+      <button type="button" class="side-fold" aria-expanded="true" aria-label="Calendar">{{template "icon-chevron-down"}}</button>
     </div>
     <div class="cal" role="grid">
       <span class="cal-dn">Mo</span><span class="cal-dn">Tu</span><span class="cal-dn">We</span><span class="cal-dn">Th</span><span class="cal-dn">Fr</span><span class="cal-dn">Sa</span><span class="cal-dn">Su</span>
@@ -340,6 +347,7 @@
       {{end}}{{end}}
     </div>
     {{if .Legend}}<div class="cal-legend">{{range .Legend}}<span><i class="dot c{{.Color}}"></i>{{.Name}}</span>{{end}}</div>{{end}}
+    </div>
   </section>
   {{end}}
   {{end}}

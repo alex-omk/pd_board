@@ -107,22 +107,15 @@ func load(getenv func(string) string) (Config, error) {
 	}
 
 	var errs []error
-
-	interval, err := time.ParseDuration(get("PD_POLL_INTERVAL", DefaultPollInterval.String()))
-	switch {
-	case err != nil:
-		errs = append(errs, fmt.Errorf("PD_POLL_INTERVAL: %w", err))
-	case interval < MinPollInterval:
-		errs = append(errs, fmt.Errorf("PD_POLL_INTERVAL must be at least %s", MinPollInterval))
+	var err error
+	if c.PollInterval, err = durationAtLeast(get, "PD_POLL_INTERVAL", DefaultPollInterval, MinPollInterval); err != nil {
+		errs = append(errs, err)
 	}
-	c.PollInterval = interval
-
-	var perr error
-	if c.BoardPort, perr = Port(getenv, "BOARD_PORT", DefaultBoardPort); perr != nil {
-		errs = append(errs, perr)
+	if c.BoardPort, err = Port(getenv, "BOARD_PORT", DefaultBoardPort); err != nil {
+		errs = append(errs, err)
 	}
-	if c.MetricsPort, perr = Port(getenv, "METRICS_PORT", DefaultMetricsPort); perr != nil {
-		errs = append(errs, perr)
+	if c.MetricsPort, err = Port(getenv, "METRICS_PORT", DefaultMetricsPort); err != nil {
+		errs = append(errs, err)
 	}
 	if c.BoardPort == c.MetricsPort {
 		errs = append(errs, fmt.Errorf("BOARD_PORT and METRICS_PORT must differ (both %d)", c.BoardPort))
@@ -154,15 +147,8 @@ func loadAuth(c *Config, getenv func(string) string, get func(key, def string) s
 	clientID := strings.TrimSpace(getenv("OIDC_CLIENT_ID"))
 	secret := strings.TrimSpace(getenv("OIDC_CLIENT_SECRET"))
 	if issuer != "" || clientID != "" || secret != "" {
-		var missing []string
-		for k, v := range map[string]string{"OIDC_ISSUER": issuer, "OIDC_CLIENT_ID": clientID, "OIDC_CLIENT_SECRET": secret, "BOARD_URL": c.BoardURL} {
-			if v == "" {
-				missing = append(missing, k)
-			}
-		}
-		if len(missing) > 0 {
-			slices.Sort(missing)
-			errs = append(errs, fmt.Errorf("OIDC sign-in also needs %s", strings.Join(missing, ", ")))
+		if err := needAll("OIDC sign-in", map[string]string{"OIDC_ISSUER": issuer, "OIDC_CLIENT_ID": clientID, "OIDC_CLIENT_SECRET": secret, "BOARD_URL": c.BoardURL}); err != nil {
+			errs = append(errs, err)
 		} else {
 			scopes := SplitList(get("OIDC_SCOPES", "openid profile email"))
 			if !slices.Contains(scopes, "openid") {
@@ -182,15 +168,8 @@ func loadAuth(c *Config, getenv func(string) string, get func(key, def string) s
 	pdID := strings.TrimSpace(getenv("PD_OAUTH_CLIENT_ID"))
 	pdSecret := strings.TrimSpace(getenv("PD_OAUTH_CLIENT_SECRET"))
 	if pdID != "" || pdSecret != "" {
-		var missing []string
-		for k, v := range map[string]string{"PD_OAUTH_CLIENT_ID": pdID, "PD_OAUTH_CLIENT_SECRET": pdSecret, "BOARD_URL": c.BoardURL} {
-			if v == "" {
-				missing = append(missing, k)
-			}
-		}
-		if len(missing) > 0 {
-			slices.Sort(missing)
-			errs = append(errs, fmt.Errorf("PagerDuty sign-in also needs %s", strings.Join(missing, ", ")))
+		if err := needAll("PagerDuty sign-in", map[string]string{"PD_OAUTH_CLIENT_ID": pdID, "PD_OAUTH_CLIENT_SECRET": pdSecret, "BOARD_URL": c.BoardURL}); err != nil {
+			errs = append(errs, err)
 		} else {
 			c.PDOAuth = &PDOAuth{
 				ClientID:     pdID,
@@ -210,15 +189,42 @@ func loadAuth(c *Config, getenv func(string) string, get func(key, def string) s
 	if c.SessionSecret != "" && len(c.SessionSecret) < MinSessionSecretLen {
 		errs = append(errs, fmt.Errorf("SESSION_SECRET must be at least %d characters", MinSessionSecretLen))
 	}
-	ttl, err := time.ParseDuration(get("SESSION_TTL", DefaultSessionTTL.String()))
+	var err error
+	if c.SessionTTL, err = durationAtLeast(get, "SESSION_TTL", DefaultSessionTTL, MinSessionTTL); err != nil {
+		errs = append(errs, err)
+	}
+	return errs
+}
+
+// needAll checks that a sign-in method has every variable it needs: the
+// error names the empty ones, sorted so the message doesn't depend on map
+// order. what names the method in the message.
+func needAll(what string, vars map[string]string) error {
+	var missing []string
+	for k, v := range vars {
+		if v == "" {
+			missing = append(missing, k)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	slices.Sort(missing)
+	return fmt.Errorf("%s also needs %s", what, strings.Join(missing, ", "))
+}
+
+// durationAtLeast reads a duration from the environment, def if unset, and
+// checks that it is at least minimum. The parsed value is returned even with
+// an error (0 when it doesn't parse).
+func durationAtLeast(get func(key, def string) string, key string, def, minimum time.Duration) (time.Duration, error) {
+	d, err := time.ParseDuration(get(key, def.String()))
 	switch {
 	case err != nil:
-		errs = append(errs, fmt.Errorf("SESSION_TTL: %w", err))
-	case ttl < MinSessionTTL:
-		errs = append(errs, fmt.Errorf("SESSION_TTL must be at least %s", MinSessionTTL))
+		return d, fmt.Errorf("%s: %w", key, err)
+	case d < minimum:
+		return d, fmt.Errorf("%s must be at least %s", key, minimum)
 	}
-	c.SessionTTL = ttl
-	return errs
+	return d, nil
 }
 
 // SplitList splits a comma- or whitespace-separated list, dropping blanks and duplicates.

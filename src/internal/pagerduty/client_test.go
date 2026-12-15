@@ -312,9 +312,15 @@ func TestCheckAccessRejected(t *testing.T) {
 	}))
 	defer srv.Close()
 	err := NewClient(srv.URL, "bad", srv.Client()).CheckAccess(t.Context())
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnauthorized {
+	if StatusCode(err) != http.StatusUnauthorized {
 		t.Errorf("want 401 APIError, got %v", err)
+	}
+	// Wrapped answers keep their status; other errors have none.
+	if got := StatusCode(fmt.Errorf("load: %w", err)); got != http.StatusUnauthorized {
+		t.Errorf("wrapped: %d", got)
+	}
+	if got := StatusCode(errors.New("dial tcp: refused")); got != 0 {
+		t.Errorf("not PagerDuty: %d", got)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -112,7 +113,7 @@ func buildIncidentView(d Details, loc *time.Location, now time.Time) incidentVie
 	v := incidentView{
 		ID:          inc.ID,
 		Number:      inc.IncidentNumber,
-		Title:       inc.Title,
+		Title:       incidentTitle(inc),
 		URL:         inc.HTMLURL,
 		Status:      inc.Status,
 		Urgency:     inc.Urgency,
@@ -129,12 +130,7 @@ func buildIncidentView(d Details, loc *time.Location, now time.Time) incidentVie
 		LogErr:      errString(d.LogErr),
 		FetchedAt:   d.FetchedAt.In(loc).Format("15:04:05"),
 	}
-	if at := inc.TriggersAgainAt(); !at.IsZero() {
-		v.Until, v.UntilISO = untilLabel(at, loc, now), at.Format(time.RFC3339)
-	}
-	if v.Title == "" {
-		v.Title = inc.Summary
-	}
+	v.Until, v.UntilISO = untilOf(inc, loc, now)
 	if inc.Description != "" && inc.Description != v.Title {
 		v.Description = inc.Description
 	}
@@ -145,8 +141,7 @@ func buildIncidentView(d Details, loc *time.Location, now time.Time) incidentVie
 		v.IncidentType = inc.IncidentType.Name
 	}
 	if inc.EscalationPolicy != nil && inc.EscalationPolicy.Summary != "" {
-		ep := link(*inc.EscalationPolicy)
-		v.EscalationPolicy = &ep
+		v.EscalationPolicy = new(link(*inc.EscalationPolicy))
 	}
 	for _, t := range inc.Teams {
 		v.Teams = append(v.Teams, link(t))
@@ -223,11 +218,7 @@ func renderDetails(raw json.RawMessage) ([]kvView, string) {
 
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(raw, &obj) == nil {
-		keys := make([]string, 0, len(obj))
-		for k := range obj {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
+		keys := slices.Sorted(maps.Keys(obj))
 		rows := make([]kvView, 0, len(keys))
 		for _, k := range keys {
 			val, pre := jsonValue(obj[k])

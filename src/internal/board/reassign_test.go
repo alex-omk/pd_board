@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -217,7 +218,7 @@ func TestReassignEndpoint(t *testing.T) {
 
 	tooMany := url.Values{"id": {"A"}}
 	for i := range maxReassignUsers + 1 {
-		tooMany.Add("user", "U"+itoa(i))
+		tooMany.Add("user", "U"+strconv.Itoa(i))
 	}
 	for name, form := range map[string]url.Values{
 		"nobody":       {"id": {"A"}},

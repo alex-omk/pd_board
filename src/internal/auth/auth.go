@@ -12,6 +12,7 @@ package auth
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -19,6 +20,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"html/template"
 	"log/slog"
 	"net"
@@ -86,17 +88,17 @@ type PDCredential struct {
 }
 
 type Auth struct {
-	opt      Options
-	tmpl     *template.Template
-	sessions signer
-	flows    signer
-	localKey string // fingerprint of the local credentials; changes log everyone out
-	oidc     *oidcClient
-	pd       *pdClient
-	pdFlows  signer
-	tokens   *tokenStore
-	limiter  *limiter
-	now      func() time.Time
+	opt       Options
+	tmpl      *template.Template
+	sessions  signer
+	oidcFlows redirectFlow
+	localKey  string // fingerprint of the local credentials; changes log everyone out
+	oidc      *oidcClient
+	pd        *pdClient
+	pdFlows   redirectFlow
+	tokens    *tokenStore
+	limiter   *limiter
+	now       func() time.Time
 }
 
 func New(opt Options) (*Auth, error) {
@@ -105,14 +107,14 @@ func New(opt Options) (*Auth, error) {
 		return nil, err
 	}
 	a := &Auth{
-		opt:      opt,
-		tmpl:     tmpl,
-		sessions: newSigner(opt.Secret, "session"),
-		flows:    newSigner(opt.Secret, "oidc-flow"),
-		pdFlows:  newSigner(opt.Secret, "pd-flow"),
-		tokens:   newTokenStore(),
-		limiter:  newLimiter(loginAttempts, loginWindow),
-		now:      time.Now,
+		opt:       opt,
+		tmpl:      tmpl,
+		sessions:  newSigner(opt.Secret, "session"),
+		oidcFlows: redirectFlow{cookie: flowCookie, signer: newSigner(opt.Secret, "oidc-flow"), label: "OIDC"},
+		pdFlows:   redirectFlow{cookie: pdFlowCookie, signer: newSigner(opt.Secret, "pd-flow"), label: "PagerDuty"},
+		tokens:    newTokenStore(),
+		limiter:   newLimiter(loginAttempts, loginWindow),
+		now:       time.Now,
 	}
 	if a.localEnabled() {
 		sum := sha256.Sum256([]byte(string(opt.Secret) + "\x00" + opt.LocalUser + "\x00" + opt.LocalPassword))
@@ -226,36 +228,43 @@ func (a *Auth) session(r *http.Request) (session, bool) {
 // user returns the signed-in user if the session is still valid for a
 // sign-in method that is configured.
 func (a *Auth) user(r *http.Request) (User, bool) {
+	_, u, ok := a.sessionUser(r)
+	return u, ok
+}
+
+// sessionUser is user that also returns the session it was read from, for
+// handlers that need the session ID or expiry, so the cookie is checked once.
+func (a *Auth) sessionUser(r *http.Request) (session, User, bool) {
 	s, ok := a.session(r)
 	if !ok {
-		return User{}, false
+		return session{}, User{}, false
 	}
 	u := User{Name: s.Name, Subject: s.Subject, ID: s.ID, Method: s.Method}
 	if s.SID == "" || s.ID == "" {
-		return User{}, false // cookie from an older version: sign in again
+		return session{}, User{}, false // cookie from an older version: sign in again
 	}
 	t, hasToken := a.tokens.get(s.SID, a.now())
 	switch s.Method {
 	case methodLocal:
 		if !a.localEnabled() || subtle.ConstantTimeCompare([]byte(s.Key), []byte(a.localKey)) != 1 {
-			return User{}, false
+			return session{}, User{}, false
 		}
 	case methodOIDC:
 		if a.oidc == nil {
-			return User{}, false
+			return session{}, User{}, false
 		}
 	case methodPD:
 		// The token lives only in memory: after a restart the user signs in again.
 		if a.pd == nil || !hasToken || !t.oauth {
-			return User{}, false
+			return session{}, User{}, false
 		}
 	default:
-		return User{}, false
+		return session{}, User{}, false
 	}
 	if hasToken {
 		u.PD = PDCredential{Token: t.token, OAuth: t.oauth, Email: t.email}
 	}
-	return u, true
+	return s, u, true
 }
 
 // startSession starts a password/OIDC session; its PagerDuty API key is
@@ -303,6 +312,61 @@ func (a *Auth) secure(r *http.Request) bool {
 	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 }
 
+// --- redirect sign-in (OIDC, PagerDuty OAuth) ---
+
+// redirectFlow is a sign-in that sends the browser to a provider and back to
+// a callback. Its oidcFlow travels in its own short-lived cookie, signed with
+// its own key, so one provider's flow can't be used on the other's callback.
+type redirectFlow struct {
+	cookie string
+	signer signer
+	label  string // names the flow in logs: "OIDC", "PagerDuty"
+}
+
+// startFlow keeps flow in the flow cookie for the callback and sends the
+// browser to authURL, the provider's sign-in page for that flow.
+func (a *Auth) startFlow(w http.ResponseWriter, r *http.Request, rf redirectFlow, flow oidcFlow, authURL string) {
+	v, err := rf.signer.encode(flow)
+	if err != nil {
+		a.opt.Log.Error("encode "+rf.label+" flow", "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	http.SetCookie(w, a.cookie(r, rf.cookie, v, "/auth/", flowTTL))
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
+// finishFlow checks a provider's callback: the flow cookie must be there and
+// not expired, the provider must not report an error, the state must match
+// and there must be a code. It returns the flow and the code; otherwise it
+// calls fail and returns false. provider names the provider in the message
+// the user sees.
+func (a *Auth) finishFlow(w http.ResponseWriter, r *http.Request, rf redirectFlow, provider string,
+	fail func(status int, msg string, logArgs ...any)) (oidcFlow, string, bool) {
+	q := r.URL.Query()
+	var flow oidcFlow
+	c, err := r.Cookie(rf.cookie)
+	http.SetCookie(w, a.cookie(r, rf.cookie, "", "/auth/", -1)) // one use only
+	if err != nil || rf.signer.decode(c.Value, &flow) != nil || a.now().Unix() >= flow.Expires {
+		fail(http.StatusBadRequest, "The sign-in took too long or was started in another browser. Try again.", "reason", "missing or expired flow cookie")
+		return oidcFlow{}, "", false
+	}
+	if e := q.Get("error"); e != "" {
+		fail(http.StatusUnauthorized, fmt.Sprintf("%s refused the sign-in: %s", provider, cmp.Or(q.Get("error_description"), e)), "error", e, "description", q.Get("error_description"))
+		return oidcFlow{}, "", false
+	}
+	if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(flow.State)) != 1 {
+		fail(http.StatusBadRequest, "The sign-in link is invalid. Try again.", "reason", "state mismatch")
+		return oidcFlow{}, "", false
+	}
+	code := q.Get("code")
+	if code == "" {
+		fail(http.StatusBadRequest, "The sign-in link is invalid. Try again.", "reason", "no code")
+		return oidcFlow{}, "", false
+	}
+	return flow, code, true
+}
+
 // --- pages ---
 
 type loginPage struct {
@@ -344,9 +408,17 @@ func (a *Auth) renderLogin(w http.ResponseWriter, r *http.Request, status int, p
 	if p.Next == "" {
 		p.Next = "/"
 	}
+	a.renderPage(w, status, "login.html", "render login", p)
+}
+
+// renderPage sends one of the sign-in templates. It is rendered into a
+// buffer first so a template error still becomes a clean 500, and the pages
+// may not be framed, so their forms can't be overlaid by another site.
+// logMsg is what the log calls a failed render.
+func (a *Auth) renderPage(w http.ResponseWriter, status int, name, logMsg string, data any) {
 	var buf bytes.Buffer
-	if err := a.tmpl.ExecuteTemplate(&buf, "login.html", p); err != nil {
-		a.opt.Log.Error("render login", "err", err)
+	if err := a.tmpl.ExecuteTemplate(&buf, name, data); err != nil {
+		a.opt.Log.Error(logMsg, "err", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
