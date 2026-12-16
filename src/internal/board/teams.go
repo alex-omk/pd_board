@@ -51,8 +51,14 @@ func (c *TeamsCache) Mine(ctx context.Context) []pagerduty.Team {
 
 // Me is the PagerDuty user of the credential; empty for account-level keys.
 func (c *TeamsCache) Me(ctx context.Context) pagerduty.Me {
-	v, _ := c.me.get(ctx, "", false, c.f.Me)
+	v, _ := c.User(ctx)
 	return v
+}
+
+// User is Me with PagerDuty's error: an account-level key has no user, and
+// PagerDuty answers /users/me with a 4xx.
+func (c *TeamsCache) User(ctx context.Context) (pagerduty.Me, error) {
+	return c.me.get(ctx, "", false, c.f.Me)
 }
 
 // teamSelection is what a request shows: IDs nil = every team.

@@ -7,7 +7,7 @@
   <title>PD Board · {{.ActiveLabel}}</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
-<body data-refresh="{{.RefreshSeconds}}" data-tab="{{.ActiveTab}}" data-tz="{{.TimeZone}}" data-tz-auto="{{.TZAuto}}">
+<body class="board" data-refresh="{{.RefreshSeconds}}" data-tab="{{.ActiveTab}}" data-tz="{{.TimeZone}}" data-tz-auto="{{.TZAuto}}">
 <header class="top">
   <div class="top-left">
   <h1>PD Board</h1>
@@ -91,7 +91,7 @@
   </span>
 </div>
 
-<div class="layout{{if or .OnCall .OnCallURL}} with-side{{end}}">
+<div class="layout{{if or .Redirects .OnCall .OnCallURL}} with-side{{end}}">
 <main>
 {{if .Loading}}
   <p class="empty">{{if .Err}}No data yet.{{else}}Loading incidents from PagerDuty…{{end}}</p>
@@ -192,12 +192,18 @@
   {{end}}
 {{end}}
 </main>
-{{if .OnCall}}{{template "oncall" .OnCall}}{{else if .OnCallURL}}
-<aside class="side" aria-label="On call" data-side-url="{{.OnCallURL}}">
-  <section class="side-card"><h2 class="side-title">{{template "icon-phone"}}On call</h2><p class="side-note">Loading…</p></section>
+{{if or .Redirects .OnCall .OnCallURL}}
+<aside class="side" aria-label="Sidebar">
+  {{with .Redirects}}{{template "redirects" .}}{{end}}
+  {{if .OnCall}}{{template "oncall" .OnCall}}{{else if .OnCallURL}}
+  <div class="side-oncall" data-side-url="{{.OnCallURL}}">
+    <section class="side-card"><h2 class="side-title">{{template "icon-phone"}}On call</h2><p class="side-note">Loading…</p></section>
+  </div>
+  {{end}}
 </aside>
 {{end}}
 </div>
+{{with .Version}}<footer class="version">version {{.}}</footer>{{end}}
 
 <dialog id="incident-dialog" class="dialog" aria-labelledby="incident-title">
   <div class="dialog-shell">
@@ -297,8 +303,17 @@
 </template>
 {{end}}
 
+{{with .Redirects}}{{if .Pick}}
+<template id="rd-pick-tpl">
+  <div class="team-pop re-pop rd-pop" role="dialog" aria-label="Send the alerts to">
+    <label class="tz-search">{{template "icon-search"}}<input type="search" class="re-input" placeholder="Search people" autocomplete="off" spellcheck="false" aria-label="Search"></label>
+    <div class="team-list re-list"></div>
+  </div>
+</template>
+{{end}}{{end}}
+
 {{define "oncall"}}
-<aside class="side" aria-label="On call">
+<div class="side-oncall">
   {{if .Error}}
   <section class="side-card"><h2 class="side-title">{{template "icon-phone"}}On call</h2><p class="side-note">{{.Error}}</p></section>
   {{end}}
@@ -351,7 +366,64 @@
   </section>
   {{end}}
   {{end}}
-</aside>
+</div>
+{{end}}
+
+{{define "redirects"}}
+<section class="side-card{{if .Closed}} closed{{end}}" data-panel="redirects">
+  <h2 class="side-title">{{template "icon-user-share"}}Redirect alerts
+    <button type="button" class="side-fold" aria-expanded="{{not .Closed}}" aria-label="Redirect alerts">{{template "icon-chevron-down"}}</button></h2>
+  <div class="side-body">
+  {{if .Error}}<p class="side-note">{{.Error}}</p>{{else}}
+  {{if .ViewOnly}}
+  <p class="rd-warn">Creating redirects isn't available: the board is signed in with an account-level API key, which has no PagerDuty user.</p>
+  {{else}}
+  <form class="rd-form" autocomplete="off">
+    <label class="pop-field">
+      <span class="pop-label">Project</span>
+      <select name="project" class="pop-input" required>{{range .Projects}}<option>{{.}}</option>{{end}}</select>
+    </label>
+    <div class="pop-field">
+      <span class="pop-label">To</span>
+      {{if .Pick}}
+      <button type="button" class="pop-input rd-to" aria-haspopup="dialog" aria-expanded="false" aria-label="To"><span class="rd-to-text muted">Choose a person</span>{{template "icon-chevron-down"}}</button>
+      <input type="hidden" name="email" data-was="">
+      {{else}}
+      <input name="email" type="email" class="pop-input" placeholder="Email of a PagerDuty user" aria-label="To" required>
+      {{end}}
+    </div>
+    <div class="pop-field">
+      <span class="pop-label">How long</span>
+      {{template "redirect-when" true}}
+    </div>
+    <p class="rd-error" role="alert" hidden></p>
+    <button type="submit" class="act act-primary">Redirect</button>
+  </form>
+  {{end}}
+  <div class="rd-list">
+    {{range .Active}}
+    <button type="button" class="rd-row" data-redirect="{{.ID}}" aria-haspopup="dialog">
+      <span class="rd-who"><b>{{.Project}}</b> → {{.Email}}</span>
+      <span class="muted">until {{.Until}} · {{.In}}</span>
+    </button>
+    {{end}}
+  </div>
+  {{end}}
+  </div>
+</section>
+{{end}}
+
+{{/* For (a duration) or Until (a date and time): one input at a time, the
+     other disabled so it isn't sent. The argument: whether one is required. */}}
+{{define "redirect-when"}}
+<div class="rd-when">
+  <span class="seg" role="group" aria-label="How long">
+    <button type="button" class="seg-opt on" data-when="duration" aria-pressed="true">For</button>
+    <button type="button" class="seg-opt" data-when="until" aria-pressed="false">Until</button>
+  </span>
+  <input name="duration" class="pop-input mono" placeholder="2h, 90m, 1h30m" spellcheck="false" aria-label="For"{{if .}} required{{end}}>
+  <input name="until" type="datetime-local" class="pop-input" aria-label="Until" hidden disabled{{if .}} required{{end}}>
+</div>
 {{end}}
 
 <template id="tz-pop-tpl">

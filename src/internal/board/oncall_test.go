@@ -282,7 +282,7 @@ func TestOnCallLoadedSeparately(t *testing.T) {
 		t.Errorf("page must link the sidebar without asking PagerDuty (%d calls): %.120s", f.calls, html[max(i, 0):])
 	}
 	_, frag := do(srv, httptest.NewRequest(http.MethodGet, "/oncall?base=%2F%3Ftab%3Dhigh&cal=2026-11", nil))
-	if !strings.Contains(frag, `<aside class="side"`) || !strings.Contains(frag, "Taras Shevchuk") || !strings.Contains(frag, `href="/?tab=high&amp;cal=2026-10"`) {
+	if !strings.Contains(frag, `<div class="side-oncall">`) || !strings.Contains(frag, "Taras Shevchuk") || !strings.Contains(frag, `href="/?tab=high&amp;cal=2026-10"`) {
 		t.Errorf("fragment = %.400s", frag)
 	}
 

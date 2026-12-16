@@ -93,10 +93,7 @@ func (s *Server) handleReassignOptions(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := detached(r.Context(), detailsTimeout)
 	defer cancel()
 
-	out := reassignOptions{PeopleLabel: map[string]string{"mine": "My teams", "custom": "Selected teams"}[sel.Mode]}
-	if out.PeopleLabel == "" {
-		out.PeopleLabel = "People"
-	}
+	out := reassignOptions{PeopleLabel: peopleLabel(sel.Mode)}
 	var users []pagerduty.User
 	var eps []pagerduty.EscalationPolicy
 	var usersErr, epsErr error
@@ -168,6 +165,11 @@ func (s *Server) onCallOptions(ctx context.Context, st Settings, teamIDs []strin
 	return out
 }
 
+// peopleLabel names the selected teams' people in a picker.
+func peopleLabel(teamMode string) string {
+	return cmp.Or(map[string]string{"mine": "My teams", "custom": "Selected teams"}[teamMode], "People")
+}
+
 func listError(err error, what, scope string) string {
 	if st := pagerduty.StatusCode(err); st == http.StatusForbidden || st == http.StatusUnauthorized {
 		return "This sign-in can't list " + what + " (a PagerDuty app needs the " + scope + " scope)."
@@ -186,9 +188,8 @@ func (s *Server) handleReassignSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "Reassigning is not available")
 		return
 	}
-	q := strings.TrimSpace(r.URL.Query().Get("query"))
-	if n := utf8.RuneCountInString(q); !utf8.ValidString(q) || n < minSearchLen || n > maxSearchLen {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("Type %d to %d characters", minSearchLen, maxSearchLen))
+	q, ok := searchQuery(w, r)
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), detailsTimeout)
@@ -204,6 +205,16 @@ func (s *Server) handleReassignSearch(w http.ResponseWriter, r *http.Request) {
 		out = append(out, reassignOption{ID: u.ID, Name: cmp.Or(u.Name, u.ID)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"people": out})
+}
+
+// searchQuery is a people search's ?query=, checked: else it answers 400.
+func searchQuery(w http.ResponseWriter, r *http.Request) (string, bool) {
+	q := strings.TrimSpace(r.URL.Query().Get("query"))
+	if n := utf8.RuneCountInString(q); !utf8.ValidString(q) || n < minSearchLen || n > maxSearchLen {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Type %d to %d characters", minSearchLen, maxSearchLen))
+		return "", false
+	}
+	return q, true
 }
 
 type reassignResult struct {

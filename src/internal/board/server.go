@@ -97,7 +97,10 @@ type Deps struct {
 	Teams *TeamsCache
 	// People feeds the Reassign picker; nil (or no Actions) hides Reassign.
 	People *PeopleCache
-	Log    *slog.Logger
+	// Redirects feeds the "Redirect alerts" card; nil hides it.
+	Redirects *Redirects
+	Version   string // pd_board's version, shown at the bottom; "" = none
+	Log       *slog.Logger
 	// UserName returns the signed-in user's display name; nil = no sign-in.
 	UserName func(*http.Request) string
 	// UserKey identifies the signed-in user (which teams they poll for).
@@ -181,6 +184,12 @@ func (s *Server) routes() []route {
 		{"POST /settings/assignees", s.handleAssignees},
 		{"POST /settings/tabs", s.handleTabOrder},
 		{"GET /oncall", s.handleOnCall},
+		{"GET /redirects", s.redirectsOn(s.handleRedirects)},
+		{"GET /redirects/people", s.redirectsOn(s.handleRedirectPeople)},
+		{"GET /redirects/{id}", s.redirectsOn(s.handleRedirect)},
+		{"POST /redirects", s.redirectsOn(s.handleRedirectCreate)},
+		{"POST /redirects/{id}", s.redirectsOn(s.handleRedirectUpdate)},
+		{"POST /redirects/{id}/end", s.redirectsOn(s.handleRedirectEnd)},
 	}
 }
 
@@ -263,8 +272,10 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// the page afterwards (GET /oncall), so it never delays the table.
 	sel, _ := s.teamSelection(r.Context(), st)
 	var picker *teamPickerView
+	var redirects *redirectsView
 	var wg sync.WaitGroup
 	wg.Go(func() { picker = s.teamPicker(r.Context(), sel) })
+	wg.Go(func() { redirects = s.buildRedirects(r, loc) })
 	s.Snapshots.Want(r.Context(), s.userKey(r), sel.IDs)
 	wg.Wait()
 	af := s.loadAssigneeFilter(st)
@@ -294,6 +305,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 		data.OnCallURL = "/oncall?" + oq.Encode()
 	}
+	data.Redirects = redirects
+	data.Version = s.Version
 	data.ActionsEnabled = s.Actions != nil
 	data.ReassignEnabled = s.reassignEnabled()
 	if s.UserName != nil {

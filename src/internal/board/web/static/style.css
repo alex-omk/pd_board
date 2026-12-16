@@ -71,8 +71,12 @@
 html { scrollbar-gutter: stable; }
 
 body {
+  /* The page's side and bottom padding: the version footer reaches past it
+     to the window's edges. */
+  --pad-x: 24px;
+  --pad-b: 32px;
   margin: 0;
-  padding: 0 24px 32px;
+  padding: 0 var(--pad-x) var(--pad-b);
   background: var(--bg);
   color: var(--text);
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -192,7 +196,7 @@ a { color: inherit; }
 
 
 @media (max-width: 720px) {
-  body { padding: 0 12px 24px; }
+  body { --pad-x: 12px; --pad-b: 24px; }
   .incidents thead { display: none; }
   .incidents, .incidents tbody, .incidents tr, .incidents td { display: block; width: 100%; }
   .incidents tr { border-bottom: 1px solid var(--border); padding: 8px 0; }
@@ -607,8 +611,10 @@ tr.row.leaving { opacity: 0; transition: opacity .2s; }
   font-size: 13px;
 }
 .bulk-bar[hidden] { display: none; }
-/* Keep the last rows and toasts clear of the floating bar. */
-body.has-selection { padding-bottom: 88px; }
+/* Keep the last rows, the version footer and toasts clear of the floating
+   bar: it sits in the footer's room under the version. */
+body.has-selection { --pad-b: 88px; }
+body.has-selection .version { padding-bottom: 76px; }
 body.has-selection .toast { bottom: 84px; }
 .bulk-count { font-weight: 600; margin-right: 4px; }
 .bulk-n { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -828,6 +834,68 @@ a.cal-arrow:hover { color: var(--text); background: var(--row-hover); }
 .chip { padding: 0 3px; border-radius: 3px; font-size: 9px; font-weight: 600; line-height: 1.4; }
 .chip.more { color: var(--muted); }
 .cal-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; font-size: 11px; }
+
+/* On call now and the calendar sit in a wrapper (GET /oncall swaps it in)
+   that doesn't take part in the sidebar's layout. */
+.side-oncall { display: contents; }
+
+/* The version footer: a bar of its own across the window, at the bottom of
+   the window on a short page and after everything on a long one. The board
+   fills the window at least (its blocks have no top margins, so nothing
+   collapsed in the normal flow). */
+body.board { display: flex; flex-direction: column; min-height: 100vh; }
+body.board > .layout { margin-bottom: 24px; }
+.version {
+  margin: auto calc(-1 * var(--pad-x)) calc(-1 * var(--pad-b));
+  padding: 9px var(--pad-x);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* ---------- Redirect alerts (pd-redirector): card and modal ---------- */
+
+/* No subtitle here to push the chevron to the right edge. */
+.side-card[data-panel="redirects"] > .side-title > .side-fold { margin-left: auto; }
+.rd-form .pop-field { margin-bottom: 8px; }
+.rd-to { display: flex; align-items: center; gap: 6px; text-align: left; cursor: pointer; }
+.rd-to.open { border-color: var(--accent); }
+.rd-to .icon { flex: none; width: 12px; height: 12px; color: var(--muted); }
+.rd-to-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-to-text .muted { font-size: 12px; }
+.team-opt.rd-opt { flex-direction: column; align-items: flex-start; gap: 0; }
+.rd-opt .team-name { max-width: 100%; }
+.rd-mail { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.rd-when { display: flex; align-items: center; gap: 6px; }
+.rd-when .seg { flex: none; }
+.rd-when .seg-opt { padding: 5px 10px; font-size: 12px; }
+.rd-when .pop-input { flex: 1; width: auto; min-width: 0; }
+.rd-error { margin: 0 0 8px; padding: 6px 10px; border-radius: 6px; background: var(--err-bg); color: var(--err-fg); font-size: 12px; }
+/* No PagerDuty user to act as (an account-level key): view-only. */
+.rd-warn { margin: 4px 0 0; padding: 6px 10px; border-radius: 6px; background: var(--alert-bg); color: var(--alert-fg); font-size: 12px; }
+.inc-section .rd-warn { margin: 0 0 10px; }
+.rd-row:first-child { margin-top: 10px; }
+.rd-row {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 6px 4px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.rd-row:hover { background: var(--row-hover); }
+.rd-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rd-row .muted { font-size: 11px; }
+.rd-who { overflow-wrap: anywhere; }
+.dialog.narrow { width: min(560px, calc(100vw - 32px)); }
+.act-end { --b-fg: var(--err-fg); --b-ic: var(--err-fg); --b-bd: color-mix(in srgb, var(--err-fg) 45%, transparent); --b-hv: var(--err-bg); margin-left: auto; }
 .cal-legend span { display: inline-flex; align-items: center; gap: 4px; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
 .dot.c0 { background: var(--c0-fg); } .dot.c1 { background: var(--c1-fg); } .dot.c2 { background: var(--c2-fg); }

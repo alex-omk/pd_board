@@ -36,6 +36,15 @@ type Config struct {
 	BoardURL      string        // BOARD_URL, public URL of the board (required with OIDC)
 	SessionSecret string        // SESSION_SECRET; empty = generated and kept next to DB_FILE
 	SessionTTL    time.Duration // SESSION_TTL
+
+	Redirector *Redirector // REDIRECTOR_URL + REDIRECTOR_TOKEN; nil = no "Redirect alerts" card
+}
+
+// Redirector is the pd-redirector service the "Redirect alerts" card talks
+// to. The token stays on the server.
+type Redirector struct {
+	URL   string // REDIRECTOR_URL, its address without /api/v1
+	Token string // REDIRECTOR_TOKEN, its API_TOKEN
 }
 
 // OIDC configures sign-in through an OpenID Connect provider such as Authentik.
@@ -122,7 +131,24 @@ func load(getenv func(string) string) (Config, error) {
 	}
 
 	errs = append(errs, loadAuth(&c, getenv, get)...)
+	errs = append(errs, loadRedirector(&c, getenv)...)
 	return c, errors.Join(errs...)
+}
+
+func loadRedirector(c *Config, getenv func(string) string) []error {
+	addr := strings.TrimRight(strings.TrimSpace(getenv("REDIRECTOR_URL")), "/")
+	token := strings.TrimSpace(getenv("REDIRECTOR_TOKEN"))
+	if addr == "" && token == "" {
+		return nil
+	}
+	if err := needAll("Redirect alerts", map[string]string{"REDIRECTOR_URL": addr, "REDIRECTOR_TOKEN": token}); err != nil {
+		return []error{err}
+	}
+	if u, err := url.Parse(addr); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return []error{errors.New("REDIRECTOR_URL must be an absolute http(s) URL, e.g. http://pd-redirector:8080")}
+	}
+	c.Redirector = &Redirector{URL: addr, Token: token}
+	return nil
 }
 
 func loadAuth(c *Config, getenv func(string) string, get func(key, def string) string) []error {

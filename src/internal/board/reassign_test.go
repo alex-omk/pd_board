@@ -37,7 +37,7 @@ func (f *fakePeople) SearchUsers(_ context.Context, q string) ([]pagerduty.User,
 	f.mu.Lock()
 	f.queries = append(f.queries, q)
 	f.mu.Unlock()
-	return []pagerduty.User{{ID: "U8", Name: "Found " + q}}, f.err
+	return []pagerduty.User{{ID: "U8", Name: "Found " + q, Email: "found@example.com"}}, f.err
 }
 
 func (f *fakePeople) ListEscalationPolicies(context.Context, []string) ([]pagerduty.EscalationPolicy, error) {

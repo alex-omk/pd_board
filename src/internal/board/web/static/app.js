@@ -21,7 +21,8 @@
   // Auto-refresh waits while the user is in the middle of something: the
   // modal or a popup is open, incidents are selected or a tab is dragged.
   const busy = () =>
-    dialog.open || groupPop || tzPop || teamPop || afPop || rePop || szPop || tabDrag || selectedRows().length > 0;
+    dialog.open || groupPop || tzPop || teamPop || afPop || rePop || szPop || rdPop || tabDrag || selectedRows().length > 0 ||
+    redirectTyping();
   const reloadIfDue = () => refreshDue && !busy() && location.reload();
 
   const escapeHTML = (s) =>
@@ -1124,9 +1125,11 @@
 
   dialog.addEventListener("close", () => {
     requestSeq++;
+    dialog.classList.remove("narrow"); // a redirect's modal
     history.replaceState(null, "", location.pathname + location.search);
     if (rePop && dialog.contains(rePop)) closeReassign();
     if (szPop && dialog.contains(szPop)) closeSnooze();
+    if (rdPop && dialog.contains(rdPop)) closeRedirectPick();
     reloadIfDue();
   });
 
@@ -1293,7 +1296,7 @@
   reopenAfterReload(afReopenKey, afBtn, openAssignees);
 
   // The on-call sidebar loads after the page so it never delays the table.
-  const side = document.querySelector("aside[data-side-url]");
+  const side = document.querySelector("[data-side-url]");
   if (side) {
     fetch(side.dataset.sideUrl, { headers: { Accept: "text/html" } })
       .then((res) => (res.ok ? res.text() : Promise.reject(new Error("HTTP " + res.status))))
@@ -1328,6 +1331,278 @@
     if (closed) folded.add(card.dataset.panel);
     else folded.delete(card.dataset.panel);
     setCookie(foldCookie, [...folded].join("."));
+  });
+
+  // ---------- Redirect alerts (pd-redirector) ----------
+
+  // Typing in the new-redirect form: the auto-refresh would wipe it.
+  function redirectTyping() {
+    const form = document.querySelector(".rd-form");
+    return !!form && (form.contains(document.activeElement) || [...form.querySelectorAll("input")].some((i) => i.value));
+  }
+  document.addEventListener("focusout", (e) => {
+    if (e.target.closest && e.target.closest(".rd-form")) setTimeout(reloadIfDue);
+  });
+
+  // After a change the server renders the card again; only its list is
+  // swapped in, so whatever is typed in the form stays.
+  async function refreshRedirects() {
+    const card = document.querySelector('.side-card[data-panel="redirects"]');
+    if (!card) return;
+    const res = await fetch("/redirects", { headers: { Accept: "text/html" } });
+    if (!res.ok) return;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = (await res.text()).trim();
+    const fresh = tpl.content.firstElementChild;
+    if (!fresh) return;
+    const list = card.querySelector(".rd-list");
+    const freshList = fresh.querySelector(".rd-list");
+    if (list && freshList) list.replaceWith(freshList);
+    else card.replaceWith(fresh);
+  }
+
+  // A redirect in the list opens its modal (the incident modal's dialog).
+  async function openRedirect(id) {
+    const seq = ++requestSeq;
+    dialog.classList.add("narrow");
+    body.innerHTML = '<p class="dialog-loading">Loading redirect…</p>';
+    if (!dialog.open) dialog.showModal();
+    try {
+      const res = await fetch("/redirects/" + encodeURIComponent(id), { headers: { Accept: "text/html" } });
+      const html = await res.text();
+      if (seq === requestSeq) body.innerHTML = html;
+    } catch (err) {
+      if (seq === requestSeq) {
+        body.innerHTML =
+          '<div class="dialog-error"><h2>Could not load the redirect</h2><p>' + escapeHTML(String(err)) + "</p></div>";
+      }
+    }
+  }
+  document.addEventListener("click", (e) => {
+    const row = e.target.closest(".rd-row");
+    if (row) openRedirect(row.dataset.redirect);
+  });
+
+  // To: a PagerDuty user, picked from the selected teams' people or found
+  // by name or email among everyone. The form sends the email.
+  const rdTpl = document.getElementById("rd-pick-tpl");
+  let rdPop = null;
+  let rdOwner = null; // the To button that opened it
+  let rdPeople = null; // the selected teams' people, loaded once per page
+
+  function loadRedirectPeople() {
+    if (!rdPeople) {
+      rdPeople = getJSON("/redirects/people");
+      rdPeople.catch(() => (rdPeople = null)); // try again on the next open
+    }
+    return rdPeople;
+  }
+
+  // Shows the chosen person on the To button and puts their email in the
+  // form; null = nobody chosen.
+  function setRedirectTo(btn, p) {
+    btn.closest(".pop-field").querySelector('input[name="email"]').value = p ? p.email : "";
+    const text = btn.querySelector(".rd-to-text");
+    text.textContent = p ? p.name : "Choose a person";
+    text.classList.toggle("muted", !p);
+    if (p && p.name !== p.email) {
+      const mail = document.createElement("span");
+      mail.className = "muted";
+      mail.textContent = " " + p.email;
+      text.append(mail);
+    }
+  }
+
+  function closeRedirectPick() {
+    if (!rdPop) return;
+    rdPop.remove();
+    rdPop = null;
+    markOpen(rdOwner, false);
+    rdOwner = null;
+    reloadIfDue();
+  }
+
+  // Under the button, or above it when there's more room there.
+  function placeRedirectPick() {
+    const r = rdOwner.getBoundingClientRect();
+    const below = innerHeight - r.bottom >= reListMax + 60 || innerHeight - r.bottom >= r.top;
+    const room = (below ? innerHeight - r.bottom : r.top) - 14;
+    rdPop.querySelector(".re-list").style.maxHeight = Math.max(120, Math.min(reListMax, room - 60)) + "px";
+    placePop(rdPop, rdOwner, below);
+  }
+
+  function openRedirectPick(btn) {
+    const again = rdOwner === btn;
+    closeRedirectPick();
+    if (again) return; // second click on the same button closes it
+    const pop = rdTpl.content.firstElementChild.cloneNode(true);
+    rdPop = pop;
+    rdOwner = btn;
+    (btn.closest("dialog") || document.body).append(pop); // the modal sits above the page
+    markOpen(btn, true);
+    placeRedirectPick();
+
+    const list = pop.querySelector(".re-list");
+    const input = pop.querySelector(".re-input");
+    const st = { data: null, loadErr: "", found: [], searching: false };
+    const note = (text) => {
+      const p = document.createElement("p");
+      p.className = "muted re-note";
+      p.textContent = text;
+      list.append(p);
+    };
+    const item = (p) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "team-opt rd-opt";
+      const name = document.createElement("span");
+      name.className = "team-name";
+      name.textContent = p.name;
+      const mail = document.createElement("span");
+      mail.className = "muted rd-mail";
+      mail.textContent = p.email;
+      b.append(name, mail);
+      b.addEventListener("click", () => {
+        setRedirectTo(btn, p);
+        closeRedirectPick();
+        btn.focus();
+      });
+      list.append(b);
+    };
+
+    function render() {
+      list.textContent = "";
+      if (!st.data) return note(st.loadErr || "Loading…");
+      const q = input.value.trim().toLowerCase();
+      const hit = (p) => !q || p.name.toLowerCase().includes(q) || p.email.toLowerCase().includes(q);
+      const listed = new Set();
+      const group = (label, items) => {
+        items = items.filter((p) => {
+          if (listed.has(p.email)) return false; // each person once
+          listed.add(p.email);
+          return true;
+        });
+        if (!items.length) return;
+        const h = document.createElement("div");
+        h.className = "re-lbl";
+        h.textContent = label;
+        list.append(h);
+        items.forEach(item);
+      };
+      group(st.data.label, st.data.people.filter(hit));
+      group("Other people", st.found);
+      if (!listed.size) note(st.searching ? "Searching…" : q ? "No matching people" : "No people");
+    }
+
+    loadRedirectPeople().then(
+      (d) => (st.data = d),
+      (err) => (st.loadErr = errText(err)),
+    ).finally(() => pop === rdPop && render());
+    render();
+    input.focus();
+
+    let searchTimer;
+    let searchSeq = 0;
+    input.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      const q = input.value.trim();
+      const seq = ++searchSeq;
+      st.searching = q.length >= 2;
+      if (!st.searching) st.found = [];
+      render();
+      if (!st.searching) return;
+      searchTimer = setTimeout(async () => {
+        let found = [];
+        try {
+          found = (await getJSON("/redirects/people?query=" + encodeURIComponent(q))).people || [];
+        } catch {}
+        if (seq !== searchSeq || pop !== rdPop) return; // stale
+        st.found = found;
+        st.searching = false;
+        render();
+      }, 250);
+    });
+  }
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("button.rd-to");
+    if (btn) return openRedirectPick(btn);
+    if (rdPop && outside(e, rdPop)) closeRedirectPick();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !rdPop) return;
+    const owner = rdOwner;
+    if (dialog.contains(rdPop)) e.preventDefault(); // close the picker, not the modal
+    closeRedirectPick();
+    owner.focus();
+  });
+
+  window.addEventListener("resize", () => rdPop && placeRedirectPick());
+  document.addEventListener("scroll", () => rdPop && placeRedirectPick(), true);
+
+  // For (a duration) or Until (a date and time): the other input is
+  // disabled, so the form sends only the one shown.
+  document.addEventListener("click", (e) => {
+    const opt = e.target.closest(".rd-when [data-when]");
+    if (!opt) return;
+    const box = opt.closest(".rd-when");
+    for (const b of box.querySelectorAll("[data-when]")) {
+      const on = b === opt;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+      const input = box.querySelector('input[name="' + b.dataset.when + '"]');
+      input.hidden = input.disabled = !on;
+    }
+    box.querySelector('input[name="' + opt.dataset.when + '"]').focus();
+  });
+
+  // New redirect (the card's form) and Save in the modal. The modal sends
+  // only what was changed: an untouched email stays as it is.
+  document.addEventListener("submit", async (e) => {
+    const form = e.target.closest(".rd-form, .rd-edit");
+    if (!form) return;
+    e.preventDefault();
+    const edit = form.matches(".rd-edit");
+    const btn = form.querySelector('button[type="submit"]');
+    const errBox = form.querySelector(".rd-error");
+    const data = new URLSearchParams(new FormData(form));
+    const email = form.elements.email;
+    if (edit && email.value.trim() === email.dataset.was) data.delete("email");
+    errBox.hidden = true;
+    btn.disabled = true;
+    try {
+      await postJSON(edit ? "/redirects/" + encodeURIComponent(form.dataset.id) : "/redirects", data);
+      if (edit) dialog.close();
+      else {
+        form.reset();
+        const to = form.querySelector(".rd-to");
+        if (to) setRedirectTo(to, null); // a hidden input keeps its value through reset
+      }
+      refreshRedirects().catch(() => {}); // the next auto-refresh shows it anyway
+    } catch (err) {
+      showError(errBox, errText(err));
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // End redirect: the project's alerts go to on-call again.
+  body.addEventListener("click", async (e) => {
+    const btn = e.target.closest(".rd-end");
+    if (!btn || btn.disabled) return;
+    const form = btn.closest(".rd-edit");
+    const errBox = form.querySelector(".rd-error");
+    errBox.hidden = true;
+    btn.disabled = true;
+    try {
+      await postJSON("/redirects/" + encodeURIComponent(form.dataset.id) + "/end", new URLSearchParams());
+      dialog.close();
+      refreshRedirects().catch(() => {}); // the next auto-refresh shows it anyway
+    } catch (err) {
+      btn.disabled = false;
+      showError(errBox, errText(err));
+    }
   });
 
   // Rows per page and the on-call schedule: each option's value is the URL to open.

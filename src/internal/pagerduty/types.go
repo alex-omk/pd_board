@@ -187,6 +187,7 @@ type Team struct {
 
 // User is a PagerDuty user; only what the board needs.
 type User struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
 }

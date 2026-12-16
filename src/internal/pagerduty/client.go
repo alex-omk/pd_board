@@ -592,6 +592,7 @@ func (c *Client) SearchUsers(ctx context.Context, query string) ([]User, error) 
 type Me struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
+	Email string `json:"email"`
 	Teams []Team `json:"teams"`
 }
 

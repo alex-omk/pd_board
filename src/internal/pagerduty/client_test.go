@@ -382,7 +382,7 @@ func TestTeams(t *testing.T) {
 			if r.URL.Query().Get("include[]") != "teams" {
 				t.Errorf("include = %q", r.URL.Query().Get("include[]"))
 			}
-			w.Write([]byte(`{"user":{"id":"U1","teams":[{"id":"T1","summary":"SRE","name":"SRE"}]}}`))
+			w.Write([]byte(`{"user":{"id":"U1","email":"u1@example.com","teams":[{"id":"T1","summary":"SRE","name":"SRE"}]}}`))
 		}
 	}))
 	defer srv.Close()
@@ -390,7 +390,7 @@ func TestTeams(t *testing.T) {
 	if teams, err := c.ListTeams(t.Context()); err != nil || len(teams) != 2 || teams[1].Name != "Payments" {
 		t.Fatalf("teams = %+v, %v", teams, err)
 	}
-	if me, err := c.Me(t.Context()); err != nil || me.ID != "U1" || len(me.Teams) != 1 || me.Teams[0].ID != "T1" {
+	if me, err := c.Me(t.Context()); err != nil || me.ID != "U1" || me.Email != "u1@example.com" || len(me.Teams) != 1 || me.Teams[0].ID != "T1" {
 		t.Fatalf("me = %+v, %v", me, err)
 	}
 }

@@ -42,6 +42,9 @@ type Options struct {
 	// token no session holds any more are stopped.
 	Alive      func(token string) bool
 	HTTPClient *http.Client // nil = default
+	// Redirects feeds every board's "Redirect alerts" card; nil hides it.
+	Redirects *board.Redirects
+	Version   string // shown at the bottom of every board
 }
 
 type Manager struct {
@@ -129,6 +132,8 @@ func (m *Manager) get(cred auth.PDCredential) (*entry, error) {
 		OnCall:    oncall,
 		Teams:     teams,
 		People:    board.NewPeopleCache(client),
+		Redirects: m.opt.Redirects,
+		Version:   m.opt.Version,
 		Location:  m.opt.Location,
 		Log:       log,
 		UserName: func(r *http.Request) string {

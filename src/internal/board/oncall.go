@@ -198,24 +198,25 @@ type onCallView struct {
 }
 
 // sideCookie is set by /static/app.js to the sidebar panels the user folded
-// ("oncall", "calendar", joined by "."), so every page renders them folded
-// and the auto-refresh doesn't make them blink.
+// ("redirects", "oncall", "calendar", joined by "."), so every page renders
+// them folded and the auto-refresh doesn't make them blink.
 const sideCookie = "pdboard_side"
+
+// foldedPanels returns the panels the request's cookie names.
+func foldedPanels(r *http.Request) map[string]bool {
+	folded := map[string]bool{}
+	if c, err := r.Cookie(sideCookie); err == nil {
+		for p := range strings.SplitSeq(c.Value, ".") {
+			folded[p] = true
+		}
+	}
+	return folded
+}
 
 // foldPanels folds the panels the request's cookie names.
 func (v *onCallView) foldPanels(r *http.Request) {
-	c, err := r.Cookie(sideCookie)
-	if err != nil {
-		return
-	}
-	for p := range strings.SplitSeq(c.Value, ".") {
-		switch p {
-		case "oncall":
-			v.NowClosed = true
-		case "calendar":
-			v.CalClosed = true
-		}
-	}
+	folded := foldedPanels(r)
+	v.NowClosed, v.CalClosed = folded["oncall"], folded["calendar"]
 }
 
 type scheduleOption struct {

@@ -1,12 +1,15 @@
 services:
   pdboard:
     build:
-      context: ./src # only the Go code goes into the build (no .env, docs)
-      dockerfile: ../docker/Dockerfile
-    image: pdboard:local
+      context: . # .dockerignore lets only src/ in (no .env, .git, docs)
+      args:
+        # Shown at the bottom of the board, e.g.
+        # VERSION=$(git describe --tags --always --dirty) docker compose up -d --build
+        VERSION: ${VERSION:-dev}
+    image: pd-board:${VERSION:-dev}
     env_file: .env
     ports:
-      - "${BOARD_PORT:-8080}:${BOARD_PORT:-8080}"
+      - "${BOARD_PORT:-8880}:${BOARD_PORT:-8080}"
     volumes:
       - pdboard-data:/data # pdboard.db (user settings), session.key
     restart: unless-stopped

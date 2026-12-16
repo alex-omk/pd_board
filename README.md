@@ -119,6 +119,28 @@ and comes back there; Rows mode shows the regular tabs in the same order.
 user's profile, default 20) and page links (`?page=2`). In Rows mode a group with its
 incidents counts as one row. Changing the tab, sort or page size goes back to page 1.
 
+**Redirect alerts** (top of the sidebar, only with `REDIRECTOR_URL` and `REDIRECTOR_TOKEN`)
+sends a project's alerts to another person for a while, through pd-redirector. Its token
+stays on the server; the page never sees it.
+- The form: **Project** (the projects pd-redirector has seen), **To** (a PagerDuty user,
+  picked like in Reassign: the selected teams' people, and a search by name or email
+  over everyone; pd-redirector gets their email) and **How long**: **For** a duration
+  (`2h`, `90m`, `1h30m`) or **Until** a
+  date and time in the user's time zone. A project has at most one redirect; pd-redirector
+  refuses a second one and its message is shown under the form.
+- Under the form, the active redirects: project → email, until when. A click opens the
+  redirect in the modal: who gets the alerts, until when, when and by whom it was created
+  and, once it was changed, when and by whom it was last changed. There you pick another
+  person and/or a new end (what isn't changed stays) and **Save**, or **End redirect** to
+  send the project's alerts to on-call again now. The list updates without reloading the page.
+- pd-redirector records who creates and changes a redirect (`created_by`, `updated_by`):
+  the board sends the email of the PagerDuty user it acts as, the same user as for
+  Acknowledge and Resolve (`GET /users/me`). An account-level API key has no user, so with
+  one redirects are view-only: a warning instead of the form and in the modal, no Save
+  and no End redirect, and the server refuses such changes too.
+- Folds like On call now and the calendar (same `pdboard_side` cookie). The list is cached
+  for 10 seconds and fetched again after every change made on the board.
+
 **On call** (sidebar on the right, under the table on narrow screens), for the picked
 teams: the schedules their escalation policies page (schedules rarely name their team, so
 PagerDuty's team filter on schedules alone finds nothing), plus schedules tagged with the
@@ -246,7 +268,16 @@ docker compose up -d --build
 open http://localhost:8080
 ```
 
-Locally without Docker (the Go module lives in `src/`):
+**Version.** The board shows its version at the bottom (`pd_board v1.2.3`). It is built
+into the binary from `git describe --tags --always`: CI does that by itself (`v1.2.3` on a
+tag, `v1.2.3-4-gabc1234` after it, the short commit before the first tag). Compose takes
+it from `VERSION`, `dev` without it:
+
+```bash
+VERSION=$(git describe --tags --always --dirty) docker compose up -d --build
+```
+
+Locally without Docker (the Go module lives in `src/`; the version is `dev`):
 
 ```bash
 cd src && set -a && source ../.env && set +a && go run ./cmd/pdboard
@@ -271,6 +302,8 @@ cd src && set -a && source ../.env && set +a && go run ./cmd/pdboard
 | `PD_OAUTH_URL` | `https://identity.pagerduty.com` | PagerDuty OAuth server |
 | `SESSION_TTL` | `12h` | how long a sign-in lasts, min `5m` |
 | `SESSION_SECRET` | generated into `session.key` next to `DB_FILE` | at least 32 characters |
+| `REDIRECTOR_URL` | — | pd-redirector's address without `/api/v1`, e.g. `http://pd-redirector:8080`; with `REDIRECTOR_TOKEN` shows the Redirect alerts card |
+| `REDIRECTOR_TOKEN` | — | pd-redirector's `API_TOKEN` (server-side only) |
 
 ## Layout
 
@@ -278,7 +311,8 @@ cd src && set -a && source ../.env && set +a && go run ./cmd/pdboard
 README.md
 docker-compose.yml       run with `docker compose up -d --build` from here
 .env.example             copy to .env (never committed)
-docker/Dockerfile        image build; context is src/, so .env and docs never enter it
+Dockerfile               image build from here; .dockerignore lets only src/ in (no .env, .git, docs)
+.dockerignore
 docs/                    PagerDuty API notes
 src/                     Go code (module pdboard)
   go.mod, go.sum
@@ -288,6 +322,7 @@ src/                     Go code (module pdboard)
                          in-memory PD credentials, login and API key pages
   internal/workspace     one in-memory board per PagerDuty credential, stopped on sign-out or idle
   internal/pagerduty     REST client: pagination, 429/5xx retry with ratelimit-reset
+  internal/redirector    pd-redirector API client (Redirect alerts)
   internal/board         poller cache, HTTP handlers, sorting, embedded templates/CSS/JS
   internal/groups        title-pattern groups (matching, validation)
   internal/profiles      per-user settings in SQLite (groups, Tabs/Rows)
@@ -303,7 +338,12 @@ Tests:
 cd src && go test ./...
 ```
 
-Without compose: `docker build -f docker/Dockerfile -t pdboard:local src`.
+Without compose:
+
+```bash
+VERSION=$(git describe --tags --always --dirty)
+docker build --build-arg VERSION="$VERSION" -t pd-board:"$VERSION" .
+```
 
 ## Kubernetes
 
@@ -345,7 +385,7 @@ containers:
       - { name: http, containerPort: 8080 }
       - { name: metrics, containerPort: 9090 }
     envFrom:
-      - secretRef: { name: pdboard }     # BOARD_*, OIDC_*, PD_OAUTH_*, SESSION_SECRET
+      - secretRef: { name: pdboard }     # BOARD_*, OIDC_*, PD_OAUTH_*, SESSION_SECRET, REDIRECTOR_*
     livenessProbe:
       httpGet: { path: /livez, port: http }
       periodSeconds: 10
@@ -371,7 +411,8 @@ terminationGracePeriodSeconds: 30
 - **Format, vet, tests**: `gofmt`, `go mod tidy` must change nothing, `go vet`,
   `go test -race`, on the latest Go 1.26.x.
 - **Known vulnerabilities**: `govulncheck` on the code and its dependencies.
-- **Docker image** (after both jobs above pass): builds `docker/Dockerfile` with layer
+- **Docker image** (after both jobs above pass): builds `Dockerfile` (version from
+  `git describe --tags --always`, shown at the bottom of the board) with layer
   caching, starts it read-only with a volume on `/data` and a local sign-in, and checks
   `/livez`, `/readyz`, `/metrics`, `/login` and the redirect to the login page. On pull requests it stops here.
 - **Publish**: on pushes to `main` and `v*` tags the image is pushed to GitHub Container

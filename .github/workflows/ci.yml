@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.26" # latest 1.26.x, same line as golang:1.26-alpine in docker/Dockerfile
+  GO_VERSION: "1.26" # latest 1.26.x, same line as golang:1.26-alpine in Dockerfile
   IMAGE: ghcr.io/${{ github.repository }} # GitHub Container Registry, linked to this repo
 
 jobs:
@@ -88,6 +88,14 @@ jobs:
       PUBLISH: ${{ github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the tags, for git describe
+
+      # The board shows it at the bottom: v1.2.3 on a tag, v1.2.3-4-gabc1234
+      # after it, the short commit before the first tag.
+      - name: Version
+        id: version
+        run: echo "version=$(git describe --tags --always)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -105,8 +113,8 @@ jobs:
       - name: Build for the smoke test
         uses: docker/build-push-action@v7
         with:
-          context: src
-          file: docker/Dockerfile
+          context: .
+          build-args: VERSION=${{ steps.version.outputs.version }}
           platforms: linux/amd64
           load: true
           tags: pdboard:ci
@@ -150,8 +158,8 @@ jobs:
         if: env.PUBLISH == 'true'
         uses: docker/build-push-action@v7
         with:
-          context: src
-          file: docker/Dockerfile
+          context: .
+          build-args: VERSION=${{ steps.version.outputs.version }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

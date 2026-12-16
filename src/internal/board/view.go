@@ -251,6 +251,7 @@ type pageData struct {
 	TimeZone        string // zone the times are shown in
 	TZAuto          bool   // the zone is the browser's (Auto), not one the user picked
 	User            string // signed-in user's name; empty hides the header block
+	Version         string // pd_board's version at the bottom of the page
 	Theme           string // "light" or "dark" from the theme switch, "" = Auto
 
 	// Pagination of Items.
@@ -262,6 +263,7 @@ type pageData struct {
 
 	OnCall     *onCallView     // sidebar, inline when its data is cached
 	OnCallURL  string          // else: GET /oncall loads it after the page
+	Redirects  *redirectsView  // "Redirect alerts" card above On call now; nil = none
 	TeamPicker *teamPickerView // header team list; nil = no picker
 
 	Assignee *assigneeFilterView // the "Assigned to" filter

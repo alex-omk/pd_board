@@ -976,14 +976,17 @@ func TestPageSizeSaved(t *testing.T) {
 }
 
 type fakeTeams struct {
-	all, mine []pagerduty.Team
-	meID      string
-	mineErr   error
+	all, mine   []pagerduty.Team
+	meID, email string
+	mineErr     error
 }
 
 func (f fakeTeams) ListTeams(context.Context) ([]pagerduty.Team, error) { return f.all, nil }
 func (f fakeTeams) Me(context.Context) (pagerduty.Me, error) {
-	return pagerduty.Me{ID: f.meID, Teams: f.mine}, f.mineErr
+	if f.mineErr != nil {
+		return pagerduty.Me{}, f.mineErr
+	}
+	return pagerduty.Me{ID: f.meID, Email: f.email, Teams: f.mine}, nil
 }
 
 func TestTeamFilter(t *testing.T) {
@@ -1044,5 +1047,17 @@ func TestStaticHandler(t *testing.T) {
 		if rec, _ := do(h, httptest.NewRequest(http.MethodGet, path, nil)); rec.Code != http.StatusOK {
 			t.Errorf("%s: status %d", path, rec.Code)
 		}
+	}
+}
+
+// The version (set at build time) is at the bottom of the board.
+func TestVersionFooter(t *testing.T) {
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil)); strings.Contains(html, `class="version"`) {
+		t.Error("no version, no footer")
+	}
+	srv.Version = "v1.2.3-4-gabc1234"
+	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil)); !strings.Contains(html, `<footer class="version">version v1.2.3-4-gabc1234</footer>`) {
+		t.Error("the page must show the version at the bottom")
 	}
 }
