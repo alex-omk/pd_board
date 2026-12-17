@@ -382,7 +382,7 @@ settings are in one SQLite file, so use `replicas: 1`, `strategy: Recreate` and 
 ```yaml
 containers:
   - name: pdboard
-    image: ghcr.io/alex-omk/pd_board:latest
+    image: ghcr.io/alex-omk/pd_board:1.2.3   # a release tag; there is no latest
     ports:
       - { name: http, containerPort: 8080 }
       - { name: metrics, containerPort: 9090 }
@@ -407,25 +407,42 @@ terminationGracePeriodSeconds: 30
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push to `main`, on pull requests and by hand
-(Actions → CI → Run workflow):
+`.github/workflows/ci.yml` runs on every push to `main`, on `v*` tags, on pull requests and
+by hand (Actions → CI → Run workflow):
 
 - **Format, vet, tests**: `gofmt`, `go mod tidy` must change nothing, `go vet`,
   `go test -race`, on the latest Go 1.26.x.
 - **Known vulnerabilities**: `govulncheck` on the code and its dependencies.
-- **Docker image** (after both jobs above pass): builds `Dockerfile` (version from
-  `git describe --tags --always`, shown at the bottom of the board) with layer
-  caching, starts it read-only with a volume on `/data` and a local sign-in, and checks
-  `/livez`, `/readyz`, `/metrics`, `/login` and the redirect to the login page. On pull requests it stops here.
-- **Publish**: on pushes to `main` and `v*` tags the image is pushed to GitHub Container
-  Registry as `ghcr.io/alex-omk/pd_board`, for `linux/amd64` and `linux/arm64`. Nothing has
-  to be created by hand: the workflow logs in with the built-in `GITHUB_TOKEN`
+- **Docker image**, only for a `v*` tag, after both jobs above pass. Pushes to `main` and pull
+  requests stop at the tests. The tagged commit must be in `main`, otherwise the job fails.
+  It builds `Dockerfile` (version from `git describe --tags --always`, shown at the bottom of
+  the board) with layer caching, starts it read-only with a volume on `/data` and a local
+  sign-in, and checks `/livez`, `/readyz`, `/metrics`, `/login` and the redirect to the login
+  page.
+- **Publish**: then the image is pushed to GitHub Container Registry as
+  `ghcr.io/alex-omk/pd_board`, for `linux/amd64` and `linux/arm64`. Nothing has to be
+  created by hand: the workflow logs in with the built-in `GITHUB_TOKEN`
   (`packages: write`) and the first push creates the package, linked to this repository.
 
 | Event | Image tags |
 |---|---|
-| push to `main` | `latest`, `sha-<short commit>` |
-| tag `v1.2.3` | `1.2.3`, `1.2`, `sha-<short commit>` |
+| tag `v1.2.3` on `main` | `1.2.3`, `1.2`, `sha-<short commit>` |
+
+There is no `latest`: a deploy names the version it runs.
+
+A release is a tag on a commit that is already in `main`:
+
+```bash
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+- **Clean up old images** (after a publish): [`dataaxiom/ghcr-cleanup-action`](https://github.com/marketplace/actions/ghcr-io-cleanup-action)
+  keeps the 5 newest tagged images and deletes the older ones and untagged leftovers; an
+  image's amd64 and arm64 parts and attestations go with it, so the images kept stay whole.
+  It starts with `dry-run: true` (it only logs what it would delete): check the first run's
+  log, then remove that line from the workflow. Deleting needs the repository to have the
+  **Admin** role on the package: Package settings → Manage Actions access.
 
 A new package usually starts **private**. To pull it without logging in, open the package
 (repository page → Packages → pd_board → Package settings) and change its visibility to
@@ -433,5 +450,5 @@ public. Otherwise log in first with a personal access token that has `read:packa
 
 ```bash
 echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
-docker pull ghcr.io/alex-omk/pd_board:latest
+docker pull ghcr.io/alex-omk/pd_board:1.2.3
 ```
