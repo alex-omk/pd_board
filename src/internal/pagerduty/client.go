@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -86,6 +87,15 @@ func (e *APIError) Error() string {
 	return msg
 }
 
+// StatusCode is the HTTP status of PagerDuty's answer behind err, or 0 if
+// err didn't come from a PagerDuty answer.
+func StatusCode(err error) int {
+	if e, ok := errors.AsType[*APIError](err); ok {
+		return e.StatusCode
+	}
+	return 0
+}
+
 type ListIncidentsOptions struct {
 	Statuses []string
 	TeamIDs  []string
@@ -96,12 +106,9 @@ type ListIncidentsOptions struct {
 }
 
 func (o ListIncidentsOptions) values() url.Values {
-	q := url.Values{}
+	q := teamFilter(o.TeamIDs)
 	for _, s := range o.Statuses {
 		q.Add("statuses[]", s)
-	}
-	for _, t := range o.TeamIDs {
-		q.Add("team_ids[]", t)
 	}
 	if o.SortBy != "" {
 		q.Set("sort_by", o.SortBy)
@@ -442,28 +449,66 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 // maxListed caps lists that are only shown, not processed (schedules).
 const maxListed = 500
 
-// ListSchedules returns the on-call schedules of the given teams (all
-// schedules the credential can see when teamIDs is empty), up to 500.
-func (c *Client) ListSchedules(ctx context.Context, teamIDs []string) ([]Schedule, error) {
-	var all []Schedule
+// teamFilter is the query that limits a list to the given teams; with no
+// teams it is empty, and PagerDuty lists everything the credential can see.
+func teamFilter(teamIDs []string) url.Values {
+	q := url.Values{}
+	for _, t := range teamIDs {
+		q.Add("team_ids[]", t)
+	}
+	return q
+}
+
+// listUpTo fetches a plain list endpoint one page after another until
+// PagerDuty says there is no more or maxListed items are in. q holds the
+// filters; limit and offset are added per page. key is the field the
+// endpoint puts its items in.
+func listUpTo[T any](ctx context.Context, c *Client, path, key string, q url.Values) ([]T, error) {
+	var all []T
 	for offset := 0; offset < maxListed; offset += pageLimit {
-		q := url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(offset)}}
-		for _, t := range teamIDs {
-			q.Add("team_ids[]", t)
-		}
-		var page struct {
-			Schedules []Schedule `json:"schedules"`
-			More      bool       `json:"more"`
-		}
-		if err := c.get(ctx, "/schedules", q, &page); err != nil {
+		pq := url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(offset)}}
+		maps.Copy(pq, q)
+		page := listPage[T]{key: key}
+		if err := c.get(ctx, path, pq, &page); err != nil {
 			return nil, err
 		}
-		all = append(all, page.Schedules...)
-		if !page.More {
+		all = append(all, page.items...)
+		if !page.more {
 			break
 		}
 	}
 	return all, nil
+}
+
+// listPage is one page of a list answer. Each endpoint puts its items under
+// its own name ("schedules", "users"…), so they are picked out by key
+// rather than through a struct tag.
+type listPage[T any] struct {
+	key   string
+	items []T
+	more  bool
+}
+
+func (p *listPage[T]) UnmarshalJSON(b []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return err
+	}
+	if raw, ok := fields[p.key]; ok {
+		if err := json.Unmarshal(raw, &p.items); err != nil {
+			return err
+		}
+	}
+	if raw, ok := fields["more"]; ok {
+		return json.Unmarshal(raw, &p.more)
+	}
+	return nil
+}
+
+// ListSchedules returns the on-call schedules of the given teams (all
+// schedules the credential can see when teamIDs is empty), up to 500.
+func (c *Client) ListSchedules(ctx context.Context, teamIDs []string) ([]Schedule, error) {
+	return listUpTo[Schedule](ctx, c, "/schedules", "schedules", teamFilter(teamIDs))
 }
 
 // ListOnCalls returns the on-call stretches of the given schedules and/or
@@ -505,25 +550,7 @@ func (c *Client) ListOnCalls(ctx context.Context, scheduleIDs, policyIDs []strin
 // ListEscalationPolicies returns the escalation policies of the given teams
 // (all the credential can see when teamIDs is empty), up to 500.
 func (c *Client) ListEscalationPolicies(ctx context.Context, teamIDs []string) ([]EscalationPolicy, error) {
-	var all []EscalationPolicy
-	for offset := 0; offset < maxListed; offset += pageLimit {
-		q := url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(offset)}}
-		for _, t := range teamIDs {
-			q.Add("team_ids[]", t)
-		}
-		var page struct {
-			EscalationPolicies []EscalationPolicy `json:"escalation_policies"`
-			More               bool               `json:"more"`
-		}
-		if err := c.get(ctx, "/escalation_policies", q, &page); err != nil {
-			return nil, err
-		}
-		all = append(all, page.EscalationPolicies...)
-		if !page.More {
-			break
-		}
-	}
-	return all, nil
+	return listUpTo[EscalationPolicy](ctx, c, "/escalation_policies", "escalation_policies", teamFilter(teamIDs))
 }
 
 // Service is a PagerDuty service; only what the board needs.
@@ -535,69 +562,18 @@ type Service struct {
 
 // ListServices returns the services of the given teams, up to 500.
 func (c *Client) ListServices(ctx context.Context, teamIDs []string) ([]Service, error) {
-	var all []Service
-	for offset := 0; offset < maxListed; offset += pageLimit {
-		q := url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(offset)}}
-		for _, t := range teamIDs {
-			q.Add("team_ids[]", t)
-		}
-		var page struct {
-			Services []Service `json:"services"`
-			More     bool      `json:"more"`
-		}
-		if err := c.get(ctx, "/services", q, &page); err != nil {
-			return nil, err
-		}
-		all = append(all, page.Services...)
-		if !page.More {
-			break
-		}
-	}
-	return all, nil
+	return listUpTo[Service](ctx, c, "/services", "services", teamFilter(teamIDs))
 }
 
 // ListTeams returns the teams the credential can see, up to 500.
 func (c *Client) ListTeams(ctx context.Context) ([]Team, error) {
-	var all []Team
-	for offset := 0; offset < maxListed; offset += pageLimit {
-		q := url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(offset)}}
-		var page struct {
-			Teams []Team `json:"teams"`
-			More  bool   `json:"more"`
-		}
-		if err := c.get(ctx, "/teams", q, &page); err != nil {
-			return nil, err
-		}
-		all = append(all, page.Teams...)
-		if !page.More {
-			break
-		}
-	}
-	return all, nil
+	return listUpTo[Team](ctx, c, "/teams", "teams", nil)
 }
 
 // ListUsers returns the users of the given teams (all users the credential
 // can see when teamIDs is empty), up to 500.
 func (c *Client) ListUsers(ctx context.Context, teamIDs []string) ([]User, error) {
-	var all []User
-	for offset := 0; offset < maxListed; offset += pageLimit {
-		q := url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(offset)}}
-		for _, t := range teamIDs {
-			q.Add("team_ids[]", t)
-		}
-		var page struct {
-			Users []User `json:"users"`
-			More  bool   `json:"more"`
-		}
-		if err := c.get(ctx, "/users", q, &page); err != nil {
-			return nil, err
-		}
-		all = append(all, page.Users...)
-		if !page.More {
-			break
-		}
-	}
-	return all, nil
+	return listUpTo[User](ctx, c, "/users", "users", teamFilter(teamIDs))
 }
 
 // searchLimit is how many users a search returns.
@@ -616,6 +592,7 @@ func (c *Client) SearchUsers(ctx context.Context, query string) ([]User, error) 
 type Me struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
+	Email string `json:"email"`
 	Teams []Team `json:"teams"`
 }
 

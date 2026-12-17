@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ["v*"] # v1.2.3 also publishes image tags 1.2.3 and 1.2
+    tags: ["v*"] # v1.2.3 on main builds and publishes the image: 1.2.3, 1.2, sha-<commit>
   pull_request:
   workflow_dispatch:
 
@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.26" # latest 1.26.x, same line as golang:1.26-alpine in docker/Dockerfile
+  GO_VERSION: "1.26" # latest 1.26.x, same line as golang:1.26-alpine in Dockerfile
   IMAGE: ghcr.io/${{ github.repository }} # GitHub Container Registry, linked to this repo
 
 jobs:
@@ -80,14 +80,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [test, vulncheck]
+    # Only a v* tag builds and publishes the image; pushes to main and pull
+    # requests run the jobs above only.
+    if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: read
       packages: write # push to ghcr.io with the built-in GITHUB_TOKEN
-    # Pull requests only build and smoke-test; pushes to main and v* tags publish.
-    env:
-      PUBLISH: ${{ github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the tags, for git describe, and main for the check below
+
+      # Images come from main only: a tag on a commit that isn't in main fails.
+      - name: Tag is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main: images are built from main only"; exit 1; }
+
+      # The board shows it at the bottom: v1.2.3 on a tag, v1.2.3-4-gabc1234
+      # after it, the short commit before the first tag.
+      - name: Version
+        id: version
+        run: echo "version=$(git describe --tags --always)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -96,8 +110,9 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
+          # No latest: a deploy names its version.
+          flavor: latest=false
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=short
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -105,8 +120,8 @@ jobs:
       - name: Build for the smoke test
         uses: docker/build-push-action@v7
         with:
-          context: src
-          file: docker/Dockerfile
+          context: .
+          build-args: VERSION=${{ steps.version.outputs.version }}
           platforms: linux/amd64
           load: true
           tags: pdboard:ci
@@ -137,7 +152,6 @@ jobs:
         run: docker logs pdboard || true
 
       - name: Log in to ghcr.io
-        if: env.PUBLISH == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -147,11 +161,10 @@ jobs:
       # Same Dockerfile, amd64 + arm64 (Go cross-compiles, no emulation);
       # the amd64 layers come from the cache of the build above.
       - name: Push to ghcr.io
-        if: env.PUBLISH == 'true'
         uses: docker/build-push-action@v7
         with:
-          context: src
-          file: docker/Dockerfile
+          context: .
+          build-args: VERSION=${{ steps.version.outputs.version }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
@@ -160,7 +173,6 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Published tags
-        if: env.PUBLISH == 'true'
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
@@ -170,3 +182,28 @@ jobs:
             echo "$TAGS"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Keeps the 5 newest images in ghcr.io and deletes the older ones and any
+  # untagged leftovers. An image's amd64 and arm64 parts and its attestations
+  # are deleted together with it, so the images kept stay whole.
+  cleanup:
+    name: Clean up old images
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: docker
+    if: startsWith(github.ref, 'refs/tags/v') # after a publish only
+    permissions:
+      packages: write # delete package versions with the built-in GITHUB_TOKEN
+    # Not safe to run twice at once on the same package (a push to main and a
+    # v* tag together): a second run waits instead.
+    concurrency:
+      group: ghcr-cleanup
+      cancel-in-progress: false
+    steps:
+      - uses: dataaxiom/ghcr-cleanup-action@v1
+        with:
+          keep-n-tagged: 5
+          delete-untagged: true
+          # Only logs what it would delete. Check the first run's log, then
+          # remove this line.
+          dry-run: true

@@ -1,8 +1,8 @@
 package board
 
 import (
+	"cmp"
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -36,7 +36,7 @@ type TeamsCache struct {
 }
 
 func NewTeamsCache(f TeamFetcher) *TeamsCache {
-	return &TeamsCache{f: f, all: newSWR[[]pagerduty.Team](teamsTTL, onCallErrorTTL), me: newSWR[pagerduty.Me](teamsTTL, onCallErrorTTL)}
+	return &TeamsCache{f: f, all: newSWR[[]pagerduty.Team](teamsTTL, cacheErrorTTL), me: newSWR[pagerduty.Me](teamsTTL, cacheErrorTTL)}
 }
 
 // All is every team the credential can see.
@@ -51,8 +51,14 @@ func (c *TeamsCache) Mine(ctx context.Context) []pagerduty.Team {
 
 // Me is the PagerDuty user of the credential; empty for account-level keys.
 func (c *TeamsCache) Me(ctx context.Context) pagerduty.Me {
-	v, _ := c.me.get(ctx, "", false, c.f.Me)
+	v, _ := c.User(ctx)
 	return v
+}
+
+// User is Me with PagerDuty's error: an account-level key has no user, and
+// PagerDuty answers /users/me with a 4xx.
+func (c *TeamsCache) User(ctx context.Context) (pagerduty.Me, error) {
+	return c.me.get(ctx, "", false, c.f.Me)
 }
 
 // teamSelection is what a request shows: IDs nil = every team.
@@ -95,17 +101,13 @@ func (s *Server) teamSelection(ctx context.Context, st Settings) (teamSelection,
 	case choice != "" && choice != "mine":
 		return teamSelection{IDs: strings.Split(choice, ","), Mode: "custom"}, nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onCallTimeout)
+	ctx, cancel := detached(ctx, onCallTimeout)
 	defer cancel()
 	mine := s.Teams.Mine(ctx)
 	if len(mine) == 0 {
 		return teamSelection{Mode: "all", Label: "All teams"}, nil
 	}
-	ids := make([]string, 0, len(mine))
-	for _, t := range mine {
-		ids = append(ids, t.ID)
-	}
-	return teamSelection{IDs: ids, Mode: "mine", Label: "My teams"}, mine
+	return teamSelection{IDs: idsOf(mine), Mode: "mine", Label: "My teams"}, mine
 }
 
 // teamPicker builds the header list for the selection: every team the
@@ -114,7 +116,7 @@ func (s *Server) teamPicker(ctx context.Context, sel teamSelection) *teamPickerV
 	if s.Teams == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onCallTimeout)
+	ctx, cancel := detached(ctx, onCallTimeout)
 	defer cancel()
 	var all, mine []pagerduty.Team
 	var allErr error
@@ -126,15 +128,9 @@ func (s *Server) teamPicker(ctx context.Context, sel teamSelection) *teamPickerV
 	view := &teamPickerView{}
 	if allErr != nil {
 		s.Log.Warn("load teams", "err", allErr)
-		view.Error = "Couldn't load teams from PagerDuty."
-		if st := pdStatus(allErr); st == http.StatusForbidden || st == http.StatusUnauthorized {
-			view.Error = "This sign-in can't list teams (a PagerDuty app needs the teams.read scope)."
-		}
+		view.Error = listError(allErr, "teams", "teams.read")
 	}
-	mineIDs := make([]string, 0, len(mine))
-	for _, t := range mine {
-		mineIDs = append(mineIDs, t.ID)
-	}
+	mineIDs := idsOf(mine)
 	names := map[string]string{}
 	for _, t := range all {
 		names[t.ID] = t.Name
@@ -149,11 +145,11 @@ func (s *Server) teamPicker(ctx context.Context, sel teamSelection) *teamPickerV
 	if sel.Mode == "custom" {
 		var labels []string
 		for _, id := range sel.IDs {
-			labels = append(labels, cmpOr(names[id], id))
+			labels = append(labels, cmp.Or(names[id], id))
 		}
 		label = strings.Join(labels[:min(2, len(labels))], ", ")
 		if len(labels) > 2 {
-			label += " +" + itoa(len(labels)-2)
+			label += " +" + strconv.Itoa(len(labels)-2)
 		}
 	}
 	view.Label, view.Mode = label, sel.Mode
@@ -166,7 +162,7 @@ func (s *Server) teamPicker(ctx context.Context, sel teamSelection) *teamPickerV
 			}
 			return 1
 		}
-		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		return cmpFold(a.Name, b.Name)
 	})
 	for _, t := range all {
 		view.Teams = append(view.Teams, teamOption{ID: t.ID, Name: t.Name, Mine: slices.Contains(mineIDs, t.ID),
@@ -175,12 +171,21 @@ func (s *Server) teamPicker(ctx context.Context, sel teamSelection) *teamPickerV
 	return view
 }
 
+// idsOf is the IDs of teams, in their order.
+func idsOf(teams []pagerduty.Team) []string {
+	ids := make([]string, 0, len(teams))
+	for _, t := range teams {
+		ids = append(ids, t.ID)
+	}
+	return ids
+}
+
 // meID is the PagerDuty user ID of the credential, "" for account-level keys.
 func (s *Server) meID(ctx context.Context) string {
 	if s.Teams == nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onCallTimeout)
+	ctx, cancel := detached(ctx, onCallTimeout)
 	defer cancel()
 	return s.Teams.Me(ctx).ID
 }
@@ -207,18 +212,8 @@ func forTeams(snap Snapshot, ids []string) Snapshot {
 func (s *Server) handleTeams(w http.ResponseWriter, r *http.Request) {
 	v := strings.TrimSpace(r.FormValue("teams"))
 	if err := s.Settings(r).SetTeams(v); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Couldn't save teams: " + err.Error()})
+		writeError(w, http.StatusBadRequest, "Couldn't save teams: "+err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"teams": v})
 }
-
-func pdStatus(err error) int {
-	var apiErr *pagerduty.APIError
-	if errors.As(err, &apiErr) {
-		return apiErr.StatusCode
-	}
-	return 0
-}
-
-func itoa(n int) string { return strconv.Itoa(n) }

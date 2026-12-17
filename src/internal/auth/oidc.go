@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"fmt"
@@ -91,14 +92,7 @@ func (a *Auth) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		Next:     next,
 		Expires:  a.now().Add(flowTTL).Unix(),
 	}
-	v, err := a.flows.encode(flow)
-	if err != nil {
-		a.opt.Log.Error("encode OIDC flow", "err", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	http.SetCookie(w, a.cookie(r, flowCookie, v, "/auth/", flowTTL))
-	http.Redirect(w, r, p.oauth.AuthCodeURL(flow.State, oidc.Nonce(flow.Nonce), oauth2.S256ChallengeOption(flow.Verifier)), http.StatusFound)
+	a.startFlow(w, r, a.oidcFlows, flow, p.oauth.AuthCodeURL(flow.State, oidc.Nonce(flow.Nonce), oauth2.S256ChallengeOption(flow.Verifier)))
 }
 
 // handleOIDCCallback finishes the login: checks state, swaps the code for
@@ -115,26 +109,8 @@ func (a *Auth) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := a.opt.OIDC.ProviderName
-	q := r.URL.Query()
-
-	var flow oidcFlow
-	c, err := r.Cookie(flowCookie)
-	http.SetCookie(w, a.cookie(r, flowCookie, "", "/auth/", -1)) // one use only
-	if err != nil || a.flows.decode(c.Value, &flow) != nil || a.now().Unix() >= flow.Expires {
-		fail(http.StatusBadRequest, "The sign-in took too long or was started in another browser. Try again.", "reason", "missing or expired flow cookie")
-		return
-	}
-	if e := q.Get("error"); e != "" {
-		fail(http.StatusUnauthorized, fmt.Sprintf("%s refused the sign-in: %s", name, firstNonEmpty(q.Get("error_description"), e)), "error", e, "description", q.Get("error_description"))
-		return
-	}
-	if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(flow.State)) != 1 {
-		fail(http.StatusBadRequest, "The sign-in link is invalid. Try again.", "reason", "state mismatch")
-		return
-	}
-	code := q.Get("code")
-	if code == "" {
-		fail(http.StatusBadRequest, "The sign-in link is invalid. Try again.", "reason", "no code")
+	flow, code, ok := a.finishFlow(w, r, a.oidcFlows, name, fail)
+	if !ok {
 		return
 	}
 
@@ -174,8 +150,8 @@ func (a *Auth) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := User{
-		Name:    firstNonEmpty(claims.Name, claims.PreferredUsername, claims.Email, idt.Subject),
-		Subject: firstNonEmpty(claims.PreferredUsername, claims.Email, idt.Subject),
+		Name:    cmp.Or(claims.Name, claims.PreferredUsername, claims.Email, idt.Subject),
+		Subject: cmp.Or(claims.PreferredUsername, claims.Email, idt.Subject),
 		ID:      idt.Subject, // stable per user at the provider
 		Method:  methodOIDC,
 	}
@@ -186,13 +162,4 @@ func (a *Auth) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	a.opt.Log.Info("signed in", "user", u.Subject, "method", methodOIDC, "ip", clientIP(r))
 	metrics.Logins.WithLabelValues(methodOIDC, "ok").Inc()
 	http.Redirect(w, r, safeNext(flow.Next), http.StatusSeeOther)
-}
-
-func firstNonEmpty(vs ...string) string {
-	for _, v := range vs {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

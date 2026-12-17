@@ -1,8 +1,8 @@
 package auth
 
 import (
+	"cmp"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -166,14 +166,7 @@ func (a *Auth) handlePDStart(w http.ResponseWriter, r *http.Request) {
 		Next:     next,
 		Expires:  a.now().Add(flowTTL).Unix(),
 	}
-	v, err := a.pdFlows.encode(flow)
-	if err != nil {
-		a.opt.Log.Error("encode PagerDuty flow", "err", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	http.SetCookie(w, a.cookie(r, pdFlowCookie, v, "/auth/", flowTTL))
-	http.Redirect(w, r, a.pd.oauth.AuthCodeURL(flow.State, oauth2.S256ChallengeOption(flow.Verifier)), http.StatusFound)
+	a.startFlow(w, r, a.pdFlows, flow, a.pd.oauth.AuthCodeURL(flow.State, oauth2.S256ChallengeOption(flow.Verifier)))
 }
 
 // handlePDCallback swaps the code for a user token, asks PagerDuty who the
@@ -188,26 +181,8 @@ func (a *Auth) handlePDCallback(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound, "Sign-in with PagerDuty is turned off.")
 		return
 	}
-	q := r.URL.Query()
-
-	var flow oidcFlow
-	c, err := r.Cookie(pdFlowCookie)
-	http.SetCookie(w, a.cookie(r, pdFlowCookie, "", "/auth/", -1)) // one use only
-	if err != nil || a.pdFlows.decode(c.Value, &flow) != nil || a.now().Unix() >= flow.Expires {
-		fail(http.StatusBadRequest, "The sign-in took too long or was started in another browser. Try again.", "reason", "missing or expired flow cookie")
-		return
-	}
-	if e := q.Get("error"); e != "" {
-		fail(http.StatusUnauthorized, "PagerDuty refused the sign-in: "+firstNonEmpty(q.Get("error_description"), e), "error", e, "description", q.Get("error_description"))
-		return
-	}
-	if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(flow.State)) != 1 {
-		fail(http.StatusBadRequest, "The sign-in link is invalid. Try again.", "reason", "state mismatch")
-		return
-	}
-	code := q.Get("code")
-	if code == "" {
-		fail(http.StatusBadRequest, "The sign-in link is invalid. Try again.", "reason", "no code")
+	flow, code, ok := a.finishFlow(w, r, a.pdFlows, "PagerDuty", fail)
+	if !ok {
 		return
 	}
 
@@ -231,7 +206,7 @@ func (a *Auth) handlePDCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	sid := randomString(32)
 	a.tokens.put(sid, pdToken{token: tok.AccessToken, oauth: true, email: user.Email, expires: expires}, a.now())
-	u := User{Name: firstNonEmpty(user.Name, user.Email, user.ID), Subject: firstNonEmpty(user.Email, user.ID), ID: user.ID, Method: methodPD}
+	u := User{Name: cmp.Or(user.Name, user.Email, user.ID), Subject: cmp.Or(user.Email, user.ID), ID: user.ID, Method: methodPD}
 	if err := a.startSessionUntil(w, r, u, sid, expires); err != nil {
 		a.tokens.remove(sid)
 		fail(http.StatusInternalServerError, "Couldn't sign you in. Try again.", "err", err)

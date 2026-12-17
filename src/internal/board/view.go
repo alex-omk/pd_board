@@ -251,6 +251,8 @@ type pageData struct {
 	TimeZone        string // zone the times are shown in
 	TZAuto          bool   // the zone is the browser's (Auto), not one the user picked
 	User            string // signed-in user's name; empty hides the header block
+	Version         string // pd_board's version at the bottom of the page
+	Year            int    // the copyright year next to it
 	Theme           string // "light" or "dark" from the theme switch, "" = Auto
 
 	// Pagination of Items.
@@ -262,6 +264,7 @@ type pageData struct {
 
 	OnCall     *onCallView     // sidebar, inline when its data is cached
 	OnCallURL  string          // else: GET /oncall loads it after the page
+	Redirects  *redirectsView  // "Redirect alerts" card above On call now; nil = none
 	TeamPicker *teamPickerView // header team list; nil = no picker
 
 	Assignee *assigneeFilterView // the "Assigned to" filter
@@ -318,12 +321,15 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, af assigneeFilter
 		}
 	}
 	sortKey, dir := parseSort(q)
-	urlFor := func(tab, sort, dir string) string { return pageURL(tab, sort, dir, mode) }
+	p := pageScope{mode: mode, active: active, sortKey: sortKey, dir: dir, group: make(map[string]string, len(snap.Incidents))}
+	for _, inc := range snap.Incidents {
+		p.group[inc.ID] = groupOf(inc, gl)
+	}
 
 	d := pageData{
 		ActiveTab:      active.key,
 		ActiveLabel:    active.label,
-		Self:           urlFor(active.key, sortKey, dir),
+		Self:           p.url(active.key, sortKey, dir),
 		Loading:        snap.UpdatedAt.IsZero(),
 		RefreshSeconds: max(int(interval.Seconds()), 10),
 		TimeZone:       loc.String(),
@@ -344,110 +350,21 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, af assigneeFilter
 		d.ErrAt = snap.ErrAt.In(loc).Format("15:04:05")
 	}
 
-	group := make(map[string]string, len(snap.Incidents))
-	for _, inc := range snap.Incidents {
-		group[inc.ID] = groupOf(inc, gl)
-	}
-	// In Tabs mode a group's incidents live in its tab (and open high ones in
-	// High too); in Rows mode they stay in the regular tabs (and their counters).
-	tabOf := func(inc pagerduty.Incident) string {
-		if mode == modeRows {
-			return groupRegular
-		}
-		return group[inc.ID]
-	}
-	in := func(t tabDef, inc pagerduty.Incident) bool {
-		return (t.grouped || tabOf(inc) == t.group) && t.pred(inc)
-	}
-	counts := func(t tabDef, inc pagerduty.Incident) bool {
-		return in(t, inc) || t.countsGrouped && t.pred(inc)
-	}
-
 	// The "Assigned to" filter: its list counts the open tab without it;
 	// tabs, rows and pages show only what it leaves.
-	d.Assignee = af.view(snap.Incidents, func(inc pagerduty.Incident) bool { return in(active, inc) })
+	d.Assignee = af.view(snap.Incidents, func(inc pagerduty.Incident) bool { return p.in(active, inc) })
 	incidents := af.apply(snap.Incidents)
 
-	for _, t := range all {
-		tv := tabView{Key: t.key, Label: t.label, URL: urlFor(t.key, sortKey, dir), Active: t.key == active.key}
-		if t.def != nil {
-			tv.GroupID, tv.Pattern = t.def.ID, t.def.Pattern
-		}
-		for _, inc := range incidents {
-			if counts(t, inc) {
-				tv.Count++
-				if t.def != nil && inc.Urgency == pagerduty.UrgencyHigh {
-					tv.HighN++
-				}
-			}
-		}
-		// An empty group tab leaves the bar until an incident lands in it
-		// again; the open one stays, with its ✎ and ×.
-		if t.def != nil && tv.Count == 0 && !tv.Active {
-			continue
-		}
-		d.Tabs = append(d.Tabs, tv)
-	}
-
-	header := func(label, class, key string) headerView {
-		h := headerView{Label: label, Class: class}
-		if key == "" {
-			return h
-		}
-		h.AriaSort = "none"
-		nextDir := defaultDir[key]
-		if key == sortKey {
-			h.Indicator, h.AriaSort = "▲", "ascending"
-			if dir == "desc" {
-				h.Indicator, h.AriaSort = "▼", "descending"
-			}
-			nextDir = map[string]string{"asc": "desc", "desc": "asc"}[dir]
-		}
-		h.URL = urlFor(active.key, key, nextDir)
-		return h
-	}
-	d.Headers = []headerView{
-		header("Urgency", "col-urgency", sortUrgency),
-		header("Title", "", ""),
-		header("Created", "col-created", sortCreated),
-		header("Assigned to", "col-assignee", sortAssignee),
-	}
-	d.Headers[3].Filter = true
-
+	d.Tabs = p.tabs(all, incidents)
+	d.Headers = p.headers()
 	var rows []pagerduty.Incident
 	for _, inc := range incidents {
-		if in(active, inc) {
+		if p.in(active, inc) {
 			rows = append(rows, inc)
 		}
 	}
 	sortIncidents(rows, sortKey, dir)
-
-	byID := make(map[string]*groups.Group, len(gl))
-	for i := range gl {
-		byID[groupTabKey(gl[i].ID)] = &gl[i]
-	}
-	groupItems := map[string]*groupRowView{}
-	for _, inc := range rows {
-		r := newRow(inc, loc, now)
-		r.Group = tabOf(inc)
-		g := byID[group[inc.ID]]
-		if mode == modeRows && g != nil {
-			gv := groupItems[g.ID]
-			if gv == nil {
-				// The group row takes the place of its first member in the sort.
-				gv = &groupRowView{ID: g.ID, Name: g.Name, Pattern: g.Pattern}
-				groupItems[g.ID] = gv
-				d.Items = append(d.Items, itemView{Group: gv})
-			}
-			r.Parent = g.ID
-			gv.Members = append(gv.Members, r)
-			continue
-		}
-		if d.ShowGroup && r.Group == groupRegular { // High also lists grouped ones
-			r.GroupPattern, r.GroupName = groups.Suggest(r.Title)
-		}
-		d.Items = append(d.Items, itemView{Row: &r})
-	}
+	d.Items = p.items(rows, gl, d.ShowGroup, loc, now)
 
 	for i := range d.Items {
 		if gv := d.Items[i].Group; gv != nil {
@@ -463,6 +380,124 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, af assigneeFilter
 		}
 	}
 	return d
+}
+
+// pageScope is what the parts of a page have in common: the group mode, the
+// open tab, the sort, and the group tab each incident belongs to.
+type pageScope struct {
+	mode, sortKey, dir string
+	active             tabDef
+	group              map[string]string // incident ID → groupOf
+}
+
+func (p pageScope) url(tab, sort, dir string) string { return pageURL(tab, sort, dir, p.mode) }
+
+// tabOf is the tab an incident lives in: in Tabs mode a group's incidents
+// live in its tab (and open high ones in High too); in Rows mode they stay
+// in the regular tabs (and their counters).
+func (p pageScope) tabOf(inc pagerduty.Incident) string {
+	if p.mode == modeRows {
+		return groupRegular
+	}
+	return p.group[inc.ID]
+}
+
+// in tells whether tab t lists the incident.
+func (p pageScope) in(t tabDef, inc pagerduty.Incident) bool {
+	return (t.grouped || p.tabOf(inc) == t.group) && t.pred(inc)
+}
+
+// counts tells whether tab t's counter counts the incident (Low counts
+// grouped low incidents it doesn't list).
+func (p pageScope) counts(t tabDef, inc pagerduty.Incident) bool {
+	return p.in(t, inc) || t.countsGrouped && t.pred(inc)
+}
+
+// tabs is the tab bar with each tab's counters.
+func (p pageScope) tabs(all []tabDef, incidents []pagerduty.Incident) []tabView {
+	var out []tabView
+	for _, t := range all {
+		tv := tabView{Key: t.key, Label: t.label, URL: p.url(t.key, p.sortKey, p.dir), Active: t.key == p.active.key}
+		if t.def != nil {
+			tv.GroupID, tv.Pattern = t.def.ID, t.def.Pattern
+		}
+		for _, inc := range incidents {
+			if p.counts(t, inc) {
+				tv.Count++
+				if t.def != nil && inc.Urgency == pagerduty.UrgencyHigh {
+					tv.HighN++
+				}
+			}
+		}
+		// An empty group tab leaves the bar until an incident lands in it
+		// again; the open one stays, with its ✎ and ×.
+		if t.def != nil && tv.Count == 0 && !tv.Active {
+			continue
+		}
+		out = append(out, tv)
+	}
+	return out
+}
+
+// headers are the table's column headers; a sortable one links to its sort
+// (the other direction when it is the current sort).
+func (p pageScope) headers() []headerView {
+	header := func(label, class, key string) headerView {
+		h := headerView{Label: label, Class: class}
+		if key == "" {
+			return h
+		}
+		h.AriaSort = "none"
+		nextDir := defaultDir[key]
+		if key == p.sortKey {
+			h.Indicator, h.AriaSort, nextDir = "▲", "ascending", "desc"
+			if p.dir == "desc" {
+				h.Indicator, h.AriaSort, nextDir = "▼", "descending", "asc"
+			}
+		}
+		h.URL = p.url(p.active.key, key, nextDir)
+		return h
+	}
+	hs := []headerView{
+		header("Urgency", "col-urgency", sortUrgency),
+		header("Title", "", ""),
+		header("Created", "col-created", sortCreated),
+		header("Assigned to", "col-assignee", sortAssignee),
+	}
+	hs[3].Filter = true
+	return hs
+}
+
+// items are the open tab's rows in order; in Rows mode a group's incidents
+// fold into one group row, which takes the place of its first member.
+func (p pageScope) items(rows []pagerduty.Incident, gl []groups.Group, showGroup bool, loc *time.Location, now time.Time) []itemView {
+	byID := make(map[string]*groups.Group, len(gl))
+	for i := range gl {
+		byID[groupTabKey(gl[i].ID)] = &gl[i]
+	}
+	var out []itemView
+	groupItems := map[string]*groupRowView{}
+	for _, inc := range rows {
+		r := newRow(inc, loc, now)
+		r.Group = p.tabOf(inc)
+		g := byID[p.group[inc.ID]]
+		if p.mode == modeRows && g != nil {
+			gv := groupItems[g.ID]
+			if gv == nil {
+				gv = &groupRowView{ID: g.ID, Name: g.Name, Pattern: g.Pattern}
+				groupItems[g.ID] = gv
+				out = append(out, itemView{Group: gv})
+			}
+			r.Parent = g.ID
+			gv.Members = append(gv.Members, r)
+			continue
+		}
+		if showGroup && r.Group == groupRegular { // High also lists grouped ones
+			r.GroupPattern, r.GroupName = groups.Suggest(r.Title)
+		}
+		out = append(out, itemView{Row: &r})
+	}
+	return out
 }
 
 // Rows per page: the allowed sizes and the default (same as package profiles).
@@ -658,21 +693,35 @@ func newRow(inc pagerduty.Incident, loc *time.Location, now time.Time) rowView {
 	for _, a := range inc.Assignments {
 		r.Assignees = append(r.Assignees, assigneeView{ID: a.Assignee.ID, Name: a.Assignee.Summary, URL: a.Assignee.HTMLURL})
 	}
-	if at := inc.TriggersAgainAt(); !at.IsZero() {
-		r.Until, r.UntilISO = untilLabel(at, loc, now), at.Format(time.RFC3339)
-	}
+	r.Until, r.UntilISO = untilOf(inc, loc, now)
 	return r
 }
 
+// humanAge is how long ago: "just now", "45m ago", "3h 5m ago", "2d 4h ago".
 func humanAge(d time.Duration) string {
+	if s := spanText(d); s != "" {
+		return s + " ago"
+	}
+	return "just now"
+}
+
+// spanText is a duration as "45m", "3h 5m" or "2d 4h"; "" under a minute.
+func spanText(d time.Duration) string {
 	switch {
 	case d < time.Minute:
-		return "just now"
+		return ""
 	case d < time.Hour:
-		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+		return fmt.Sprintf("%dm", int(d.Minutes()))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh %dm ago", int(d.Hours()), int(d.Minutes())%60)
+		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
 	default:
-		return fmt.Sprintf("%dd %dh ago", int(d.Hours())/24, int(d.Hours())%24)
+		return fmt.Sprintf("%dd %dh", int(d.Hours())/24, int(d.Hours())%24)
 	}
+}
+
+// sameDay tells whether a and b (in the same location) fall on one date.
+func sameDay(a, b time.Time) bool {
+	ay, am, ad := a.Date()
+	by, bm, bd := b.Date()
+	return ay == by && am == bm && ad == bd
 }

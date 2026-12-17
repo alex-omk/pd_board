@@ -1,0 +1,4 @@
+# The image is built from the project root but needs only the Go code:
+# .env, .git and the docs stay out of the build.
+*
+!src

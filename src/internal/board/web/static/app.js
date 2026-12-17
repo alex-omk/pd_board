@@ -12,6 +12,7 @@
     return res;
   };
 
+  const { canonTZ, getCookie, setCookie } = window.pdboard; // from theme.js
   const dialog = document.getElementById("incident-dialog");
   const body = dialog.querySelector(".dialog-body");
   const refreshMs = Number(document.body.dataset.refresh || 30) * 1000;
@@ -20,11 +21,36 @@
   // Auto-refresh waits while the user is in the middle of something: the
   // modal or a popup is open, incidents are selected or a tab is dragged.
   const busy = () =>
-    dialog.open || groupPop || tzPop || teamPop || afPop || rePop || szPop || tabDrag || selectedRows().length > 0;
+    dialog.open || groupPop || tzPop || teamPop || afPop || rePop || szPop || rdPop || tabDrag || selectedRows().length > 0 ||
+    redirectTyping();
   const reloadIfDue = () => refreshDue && !busy() && location.reload();
 
   const escapeHTML = (s) =>
     s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const errText = (err) => err.message || String(err);
+  const showError = (box, msg) => {
+    box.textContent = msg;
+    box.hidden = false;
+  };
+  // The user is selecting text: a click then doesn't open or toggle anything.
+  const selectingText = () => window.getSelection && String(window.getSelection()).trim() !== "";
+  // A group row's incidents still on the page.
+  const groupKids = (id) => [...document.querySelectorAll('tr.row[data-parent="' + id + '"]:not(.leaving)')];
+  // A popup's button shows whether its popup is open.
+  const markOpen = (btn, open) => {
+    btn.classList.toggle("open", open);
+    btn.setAttribute("aria-expanded", String(open));
+  };
+
+  // The board's JSON endpoints: an error answer throws its message.
+  async function api(url, init) {
+    const res = await fetch(url, { ...init, headers: { Accept: "application/json" } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+    return data;
+  }
+  const getJSON = (url) => api(url);
+  const postJSON = (url, body) => api(url, { method: "POST", body });
 
   async function openIncident(id) {
     const seq = ++requestSeq;
@@ -68,7 +94,7 @@
   document.addEventListener("click", (e) => {
     const tr = rowFrom(e);
     if (!tr || e.button !== 0) return;
-    if (window.getSelection && String(window.getSelection()).trim() !== "") return;
+    if (selectingText()) return;
     if (e.metaKey || e.ctrlKey) return openInPagerDuty(tr);
     openIncident(tr.dataset.incident);
   });
@@ -116,6 +142,14 @@
     }
   }
 
+  // The "Acked" label that takes the place of an Acknowledge button.
+  const ackedLabel = (svg) => {
+    const span = document.createElement("span");
+    span.className = "acked";
+    span.innerHTML = svg.outerHTML + "Acked";
+    return span;
+  };
+
   const openHigh = (tr) => tr.dataset.urgency === "high" && tr.dataset.status !== "acknowledged";
 
   // Tabs that count this row (same rules as the server): High and Low only
@@ -147,10 +181,7 @@
     const form = tr.querySelector("form.ack-form");
     const acked = tr.querySelector(".row-actions .acked");
     if (status === "acknowledged" && form) {
-      const span = document.createElement("span");
-      span.className = "acked";
-      span.innerHTML = form.querySelector("svg").outerHTML + "Acked";
-      form.replaceWith(span);
+      form.replaceWith(ackedLabel(form.querySelector("svg")));
     } else if (status !== "acknowledged" && acked) {
       const f = document.createElement("form");
       f.method = "post";
@@ -196,12 +227,19 @@
     if (!id) return;
     const gr = document.querySelector('tr.group-row[data-group-row="' + id + '"]');
     if (!gr) return;
-    const kids = [...document.querySelectorAll('tr.row[data-parent="' + id + '"]:not(.leaving)')];
+    const kids = groupKids(id);
     if (!kids.length) {
       gr.remove();
       return;
     }
     const ackN = kids.filter((k) => k.dataset.status !== "acknowledged").length;
+    // The highest urgency among the members, as the server shows it.
+    const badge = gr.querySelector(".urgency");
+    const top = ["high", "low"].find((u) => kids.some((k) => k.dataset.urgency === u));
+    if (badge && top) {
+      badge.className = "urgency urgency-" + top;
+      badge.textContent = top;
+    }
     const count = gr.querySelector(".group-count");
     count.textContent = kids.length + (kids.length === 1 ? " incident" : " incidents");
     count.classList.toggle("has-high", kids.some((k) => k.dataset.urgency === "high"));
@@ -255,13 +293,6 @@
     }, 200);
   }
 
-  async function postJSON(url, body) {
-    const res = await fetch(url, { method: "POST", headers: { Accept: "application/json" }, body });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
-    return data;
-  }
-
   // Row buttons: Acknowledge and Resolve one incident.
   document.addEventListener("submit", async (e) => {
     const form = e.target.closest("form.ack-form, form.resolve-form");
@@ -282,7 +313,7 @@
     } catch (err) {
       btn.disabled = false;
       label.textContent = resolving ? "Resolve" : "Acknowledge";
-      showToast(err.message || String(err), true);
+      showToast(errText(err), true);
     }
   });
 
@@ -313,10 +344,7 @@
           status.className = "status status-acknowledged";
           status.textContent = "acknowledged";
         }
-        const acked = document.createElement("span");
-        acked.className = "acked";
-        acked.innerHTML = btn.querySelector("svg").outerHTML + "Acked";
-        btn.replaceWith(acked);
+        btn.replaceWith(ackedLabel(btn.querySelector("svg")));
         const snooze = body.querySelector(".modal-snooze");
         if (snooze) snooze.hidden = false;
       }
@@ -324,12 +352,8 @@
     } catch (err) {
       btn.disabled = false;
       label.textContent = resolving ? "Resolve" : "Acknowledge";
-      if (errBox) {
-        errBox.textContent = err.message || String(err);
-        errBox.hidden = false;
-      } else {
-        showToast(err.message || String(err), true);
-      }
+      if (errBox) showError(errBox, errText(err));
+      else showToast(errText(err), true);
     }
   });
 
@@ -432,7 +456,7 @@
         showToast(alreadyResolved + " already resolved in PagerDuty", false);
       }
     } catch (err) {
-      showToast(err.message || String(err), true);
+      showToast(errText(err), true);
     } finally {
       label.textContent = idle;
       buttons.forEach((b) => {
@@ -480,12 +504,10 @@
     if (!gr) return;
     const act = e.target.closest("button.group-act");
     if (act) {
-      const kids = [...document.querySelectorAll('tr.row[data-parent="' + gr.dataset.groupRow + '"]:not(.leaving)')];
-      runBulk(act.dataset.action, kids, act, gr.querySelectorAll(".group-act"));
+      runBulk(act.dataset.action, groupKids(gr.dataset.groupRow), act, gr.querySelectorAll(".group-act"));
       return;
     }
-    if (e.target.closest("a, button, form, input, select, textarea, label")) return;
-    if (window.getSelection && String(window.getSelection()).trim() !== "") return;
+    if (e.target.closest(controls) || selectingText()) return;
     toggleGroup(gr);
   });
 
@@ -518,7 +540,7 @@
         btn.disabled = false;
         btn.classList.remove("refreshing");
         btn.querySelector(".act-label").textContent = "Refresh";
-        showToast("Couldn't refresh: " + (err.message || String(err)), true);
+        showToast("Couldn't refresh: " + errText(err), true);
       }
     });
   }
@@ -535,6 +557,7 @@
     if (!groupPop) return;
     groupPop.remove();
     groupPop = null;
+    groupPopOwner.setAttribute("aria-expanded", "false");
     groupPopOwner = null;
     reloadIfDue();
   }
@@ -563,6 +586,7 @@
     if (again) return; // second click on the same button closes the popup
     groupPop = groupTpl.content.firstElementChild.cloneNode(true);
     groupPopOwner = owner;
+    owner.setAttribute("aria-expanded", "true");
     groupPop.elements["pattern"].value = owner.dataset.pattern;
     groupPop.elements["name"].value = owner.dataset.name;
     if (opts.groupID) {
@@ -599,7 +623,10 @@
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && groupPop) closeGroupPop();
+    if (e.key !== "Escape" || !groupPop) return;
+    const owner = groupPopOwner;
+    closeGroupPop();
+    owner.focus();
   });
 
   document.addEventListener("submit", async (e) => {
@@ -610,17 +637,11 @@
     if (btn.disabled) return;
     btn.disabled = true;
     try {
-      const res = await fetch(form.action, {
-        method: "POST",
-        headers: { Accept: "application/json" },
-        body: new URLSearchParams(new FormData(form)),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+      const data = await postJSON(form.action, new URLSearchParams(new FormData(form)));
       location.href = data.url; // open the (new or edited) group's tab
     } catch (err) {
       btn.disabled = false;
-      showToast(err.message || String(err), true);
+      showToast(errText(err), true);
     }
   });
 
@@ -637,13 +658,6 @@
   const rowOf = (id) => document.querySelector('tr.row[data-incident="' + CSS.escape(id) + '"]');
   const assigneesOf = (el) => (el?.dataset.assignees || "").split(" ").filter(Boolean);
 
-  async function getJSON(url) {
-    const res = await fetch(url, { headers: { Accept: "application/json" } });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
-    return data;
-  }
-
   function loadReassignOptions() {
     if (!reOptions) {
       reOptions = getJSON("/reassign/options");
@@ -656,7 +670,7 @@
   function targetRows(btn, bulkClass) {
     if (btn.classList.contains(bulkClass)) return selectedRows();
     const gr = btn.closest("tr.group-row");
-    if (gr) return [...document.querySelectorAll('tr.row[data-parent="' + gr.dataset.groupRow + '"]:not(.leaving)')];
+    if (gr) return groupKids(gr.dataset.groupRow);
     return btn.dataset.id ? [] : [btn.closest("tr.row")];
   }
 
@@ -670,8 +684,7 @@
     if (!rePop) return;
     rePop.remove();
     rePop = null;
-    reOwner.classList.remove("open");
-    reOwner.setAttribute("aria-expanded", "false");
+    markOpen(reOwner, false);
     reOwner = null;
     reloadIfDue();
   }
@@ -713,8 +726,7 @@
     reBelow = null;
     // The modal sits above the page: its picker has to live in it.
     (btn.closest("dialog") || document.body).append(pop);
-    btn.classList.add("open");
-    btn.setAttribute("aria-expanded", "true");
+    markOpen(btn, true);
 
     const list = pop.querySelector(".re-list");
     const input = pop.querySelector(".re-input");
@@ -856,9 +868,8 @@
         if (pop === rePop) {
           go.disabled = false;
           go.textContent = idle;
-          errBox.textContent = err.message || String(err);
-          errBox.hidden = false;
-        } else showToast(err.message || String(err), true);
+          showError(errBox, errText(err));
+        } else showToast(errText(err), true);
         return;
       }
       if (pop === rePop) closeReassign();
@@ -877,10 +888,24 @@
         if (pop === rePop) render();
       },
       (err) => {
-        st.loadErr = "Couldn't load people: " + (err.message || String(err));
+        st.loadErr = "Couldn't load people: " + errText(err);
         if (pop === rePop) render();
       }
     );
+  }
+
+  // How a Reassign or Snooze went: in the modal it was started from (which
+  // then shows the incident again), else in the toast.
+  function reportBatch(msg, failed, modalID) {
+    if (modalID && dialog.open) {
+      if (failed) {
+        const errBox = body.querySelector(".inc-act-error");
+        if (errBox) showError(errBox, msg);
+        return;
+      }
+      openIncident(modalID);
+    }
+    showToast(msg, failed);
   }
 
   // Rows follow the results without a reload: new assignees and status;
@@ -923,18 +948,7 @@
       : done
         ? (done === 1 ? "Reassigned" : "Reassigned " + done + " incidents") + " to " + to + (resolved ? " · " + resolved + " already resolved" : "")
         : resolved + " already resolved in PagerDuty";
-    if (modalID && dialog.open) {
-      if (failed.length) {
-        const errBox = body.querySelector(".inc-act-error");
-        if (errBox) {
-          errBox.textContent = msg;
-          errBox.hidden = false;
-        }
-        return;
-      }
-      openIncident(modalID);
-    }
-    showToast(msg, failed.length > 0);
+    reportBatch(msg, failed.length > 0, modalID);
   }
 
   document.addEventListener("click", (e) => {
@@ -968,8 +982,7 @@
     if (!szPop) return;
     szPop.remove();
     szPop = null;
-    szOwner.classList.remove("open");
-    szOwner.setAttribute("aria-expanded", "false");
+    markOpen(szOwner, false);
     szOwner = null;
     reloadIfDue();
   }
@@ -986,8 +999,7 @@
     szPop = pop;
     szOwner = btn;
     (btn.closest("dialog") || document.body).append(pop);
-    btn.classList.add("open");
-    btn.setAttribute("aria-expanded", "true");
+    markOpen(btn, true);
     const r = btn.getBoundingClientRect();
     szBelow = innerHeight - r.bottom >= pop.offsetHeight + 14 || innerHeight - r.bottom >= r.top;
     placePop(pop, btn, szBelow);
@@ -996,10 +1008,6 @@
     const n = pop.querySelector(".sz-n");
     const unit = pop.querySelector(".sz-unit");
     const controls = pop.querySelectorAll("button, input, select");
-    const fail = (msg) => {
-      errBox.textContent = msg;
-      errBox.hidden = false;
-    };
     // Up to 7 days: 168 hours or 7 days.
     const setMax = () => (n.max = maxSnooze / Number(unit.value));
     unit.addEventListener("change", setMax);
@@ -1016,10 +1024,10 @@
       try {
         data = await postJSON("/incidents/snooze", req);
       } catch (err) {
-        if (pop !== szPop) return showToast(err.message || String(err), true);
+        if (pop !== szPop) return showToast(errText(err), true);
         controls.forEach((c) => (c.disabled = false));
         item.textContent = label;
-        return fail(err.message || String(err));
+        return showError(errBox, errText(err));
       }
       if (pop === szPop) closeSnooze();
       // Like the bulk Acknowledge/Resolve, the bar and group rows unselect what they did.
@@ -1034,7 +1042,7 @@
     pop.querySelector(".sz-custom").addEventListener("submit", (e) => {
       e.preventDefault();
       const seconds = Math.round(Number(n.value) * Number(unit.value));
-      if (!(seconds >= 1 && seconds <= maxSnooze)) return fail("Snooze for up to 7 days");
+      if (!(seconds >= 1 && seconds <= maxSnooze)) return showError(errBox, "Snooze for up to 7 days");
       snooze(seconds, pop.querySelector(".sz-go"));
     });
     pop.querySelector(".sz-opt").focus();
@@ -1090,18 +1098,7 @@
       : done
         ? (done === 1 ? "Snoozed" : "Snoozed " + done + " incidents") + when + (resolved ? " · " + resolved + " already resolved" : "")
         : resolved + " already resolved in PagerDuty";
-    if (modalID && dialog.open) {
-      if (failed.length) {
-        const errBox = body.querySelector(".inc-act-error");
-        if (errBox) {
-          errBox.textContent = msg;
-          errBox.hidden = false;
-        }
-        return;
-      }
-      openIncident(modalID);
-    }
-    showToast(msg, failed.length > 0);
+    reportBatch(msg, failed.length > 0, modalID);
   }
 
   document.addEventListener("click", (e) => {
@@ -1128,15 +1125,47 @@
 
   dialog.addEventListener("close", () => {
     requestSeq++;
+    dialog.classList.remove("narrow"); // a redirect's modal
     history.replaceState(null, "", location.pathname + location.search);
     if (rePop && dialog.contains(rePop)) closeReassign();
     if (szPop && dialog.contains(szPop)) closeSnooze();
+    if (rdPop && dialog.contains(rdPop)) closeRedirectPick();
     reloadIfDue();
   });
 
-  // Teams: every click applies at once (the page reloads with the new teams
-  // and the list opens again, so several teams can be ticked in a row). The
-  // choice is saved in the user's profile.
+  // Team and "Assigned to" lists: the search hides items whose name doesn't
+  // match. Every tick applies at once: the page reloads (from page 1, the
+  // list changed) and the list opens again with the same search.
+  function searchList(pop, input) {
+    const filter = () => {
+      const q = input.value.trim().toLowerCase();
+      for (const item of pop.querySelectorAll(".team-item")) item.hidden = q !== "" && !item.dataset.name.toLowerCase().includes(q);
+    };
+    input.addEventListener("input", filter);
+    filter();
+  }
+  function reloadFromPage1(reopenKey, input) {
+    if (reopenKey) {
+      try {
+        sessionStorage.setItem(reopenKey, input.value);
+      } catch {}
+    }
+    const u = new URL(location.href);
+    u.searchParams.delete("page");
+    location.href = u.pathname + u.search;
+  }
+  function reopenAfterReload(key, btn, open) {
+    try {
+      const search = sessionStorage.getItem(key);
+      if (search !== null && btn) {
+        sessionStorage.removeItem(key);
+        open(search);
+      }
+    } catch {}
+  }
+
+  // Teams: a click on All teams or My teams applies at once too. The choice
+  // is saved in the user's profile.
   const teamBtn = document.querySelector(".team-btn");
   let teamPop = null;
   const reopenKey = "pdboard.teamPop";
@@ -1146,20 +1175,9 @@
     const err = teamPop?.querySelector(".team-error");
     try {
       await postJSON("/settings/teams", new URLSearchParams({ teams: value }));
-      if (reopen) {
-        try {
-          sessionStorage.setItem(reopenKey, teamPop.querySelector(".team-input").value);
-        } catch {}
-      }
-      // Back to page 1: the new teams have other incidents.
-      const u = new URL(location.href);
-      u.searchParams.delete("page");
-      location.href = u.pathname + u.search;
+      reloadFromPage1(reopen && reopenKey, teamPop?.querySelector(".team-input"));
     } catch (ex) {
-      if (err) {
-        err.textContent = ex.message || String(ex);
-        err.hidden = false;
-      }
+      if (err) showError(err, errText(ex));
     }
   }
 
@@ -1167,32 +1185,24 @@
     if (!teamPop) return;
     teamPop.remove();
     teamPop = null;
-    teamBtn.classList.remove("open");
-    teamBtn.setAttribute("aria-expanded", "false");
+    markOpen(teamBtn, false);
     reloadIfDue();
   }
 
   function openTeams(search) {
     teamPop = document.getElementById("team-pop-tpl").content.firstElementChild.cloneNode(true);
     teamBtn.after(teamPop);
-    teamBtn.classList.add("open");
-    teamBtn.setAttribute("aria-expanded", "true");
+    markOpen(teamBtn, true);
     const input = teamPop.querySelector(".team-input");
-    const filter = () => {
-      const q = input.value.trim().toLowerCase();
-      for (const item of teamPop.querySelectorAll(".team-item")) item.hidden = q !== "" && !item.dataset.name.toLowerCase().includes(q);
-    };
-    input.addEventListener("input", filter);
     input.value = search || "";
-    filter();
+    searchList(teamPop, input);
     teamPop.addEventListener("change", (e) => {
       if (e.target.matches(".team-check")) saveTeams(ticked() || "all", true);
     });
     input.focus();
   }
 
-  teamBtn?.addEventListener("click", (e) => {
-    e.stopPropagation();
+  teamBtn?.addEventListener("click", () => {
     if (teamPop) closeTeams();
     else openTeams("");
   });
@@ -1201,7 +1211,7 @@
     if (!teamPop) return;
     const quick = e.target.closest(".team-quick");
     if (quick) return saveTeams(quick.dataset.value, false);
-    if (outside(e, teamPop)) closeTeams();
+    if (outside(e, teamPop) && !teamBtn.contains(e.target)) closeTeams();
   });
 
   document.addEventListener("keydown", (e) => {
@@ -1211,18 +1221,10 @@
     }
   });
 
-  // Reopen the list after a tick reloaded the page.
-  try {
-    const search = sessionStorage.getItem(reopenKey);
-    if (search !== null && teamBtn) {
-      sessionStorage.removeItem(reopenKey);
-      openTeams(search);
-    }
-  } catch {}
+  reopenAfterReload(reopenKey, teamBtn, openTeams);
 
-  // "Assigned to" filter (the funnel in the column header). Like the team
-  // list, every tick applies at once: the page reloads and the list opens
-  // again. The choice is saved in the user's profile.
+  // "Assigned to" filter (the funnel in the column header), a list like the
+  // team list. The choice is saved in the user's profile.
   const afBtn = document.querySelector(".af-btn");
   let afPop = null;
   const afReopenKey = "pdboard.assigneePop";
@@ -1235,20 +1237,10 @@
     }
     try {
       await postJSON("/settings/assignees", form);
-      if (reopen) {
-        try {
-          sessionStorage.setItem(afReopenKey, afPop.querySelector(".af-input").value);
-        } catch {}
-      }
-      const u = new URL(location.href);
-      u.searchParams.delete("page"); // the filtered list starts at page 1
-      location.href = u.pathname + u.search;
+      reloadFromPage1(reopen && afReopenKey, afPop?.querySelector(".af-input"));
     } catch (ex) {
       const err = afPop?.querySelector(".af-error");
-      if (err) {
-        err.textContent = ex.message || String(ex);
-        err.hidden = false;
-      }
+      if (err) showError(err, errText(ex));
     }
   }
 
@@ -1256,8 +1248,7 @@
     if (!afPop) return;
     afPop.remove();
     afPop = null;
-    afBtn.classList.remove("open");
-    afBtn.setAttribute("aria-expanded", "false");
+    markOpen(afBtn, false);
     reloadIfDue();
   }
 
@@ -1273,16 +1264,10 @@
     afPop = document.getElementById("assignee-pop-tpl").content.firstElementChild.cloneNode(true);
     document.body.append(afPop);
     placeAssignees();
-    afBtn.classList.add("open");
-    afBtn.setAttribute("aria-expanded", "true");
+    markOpen(afBtn, true);
     const input = afPop.querySelector(".af-input");
-    const filter = () => {
-      const q = input.value.trim().toLowerCase();
-      for (const item of afPop.querySelectorAll(".team-item")) item.hidden = q !== "" && !item.dataset.name.toLowerCase().includes(q);
-    };
-    input.addEventListener("input", filter);
     input.value = search || "";
-    filter();
+    searchList(afPop, input);
     afPop.addEventListener("change", (e) => {
       if (e.target.matches(".af-check")) saveAssignees(afPop.querySelectorAll(".af-check:checked"), true);
     });
@@ -1290,14 +1275,13 @@
     input.focus();
   }
 
-  afBtn?.addEventListener("click", (e) => {
-    e.stopPropagation();
+  afBtn?.addEventListener("click", () => {
     if (afPop) closeAssignees();
     else openAssignees("");
   });
 
   document.addEventListener("click", (e) => {
-    if (afPop && outside(e, afPop)) closeAssignees();
+    if (afPop && outside(e, afPop) && !afBtn.contains(e.target)) closeAssignees();
   });
 
   document.addEventListener("keydown", (e) => {
@@ -1309,17 +1293,10 @@
 
   window.addEventListener("resize", () => afPop && placeAssignees());
 
-  // Reopen the list after a tick reloaded the page.
-  try {
-    const search = sessionStorage.getItem(afReopenKey);
-    if (search !== null && afBtn) {
-      sessionStorage.removeItem(afReopenKey);
-      openAssignees(search);
-    }
-  } catch {}
+  reopenAfterReload(afReopenKey, afBtn, openAssignees);
 
   // The on-call sidebar loads after the page so it never delays the table.
-  const side = document.querySelector("aside[data-side-url]");
+  const side = document.querySelector("[data-side-url]");
   if (side) {
     fetch(side.dataset.sideUrl, { headers: { Accept: "text/html" } })
       .then((res) => (res.ok ? res.text() : Promise.reject(new Error("HTTP " + res.status))))
@@ -1334,6 +1311,300 @@
       });
   }
 
+  // On call now and the calendar fold away by their header row. Which ones
+  // are folded is kept in a cookie the server reads, so every page (and the
+  // auto-refresh) renders them that way without a blink.
+  const foldCookie = "pdboard_side";
+  document.addEventListener("click", (e) => {
+    const head = e.target.closest(".side-card[data-panel] > .side-title, .side-card[data-panel] .cal-head");
+    if (!head || e.target.closest("a, select, .cal-arrow")) return;
+    const card = head.closest(".side-card");
+    const closed = card.classList.toggle("closed");
+    // The calendar has a button in each of its two header rows; On call now
+    // keeps one row, so its button tells whether it is open.
+    const btn = card.querySelector(":scope > .side-title:not(.cal-folded) .side-fold");
+    if (btn) btn.setAttribute("aria-expanded", String(!closed));
+    if (card.contains(document.activeElement) && !document.activeElement.offsetParent) {
+      [...card.querySelectorAll(".side-fold")].find((b) => b.offsetParent)?.focus();
+    }
+    const folded = new Set(getCookie(foldCookie).split(".").filter(Boolean));
+    if (closed) folded.add(card.dataset.panel);
+    else folded.delete(card.dataset.panel);
+    setCookie(foldCookie, [...folded].join("."));
+  });
+
+  // ---------- Redirect alerts (pd-redirector) ----------
+
+  // Typing in the new-redirect form: the auto-refresh would wipe it.
+  function redirectTyping() {
+    const form = document.querySelector(".rd-form");
+    return !!form && (form.contains(document.activeElement) || [...form.querySelectorAll("input")].some((i) => i.value));
+  }
+  document.addEventListener("focusout", (e) => {
+    if (e.target.closest && e.target.closest(".rd-form")) setTimeout(reloadIfDue);
+  });
+
+  // After a change the server renders the card again; only its list is
+  // swapped in, so whatever is typed in the form stays.
+  async function refreshRedirects() {
+    const card = document.querySelector('.side-card[data-panel="redirects"]');
+    if (!card) return;
+    const res = await fetch("/redirects", { headers: { Accept: "text/html" } });
+    if (!res.ok) return;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = (await res.text()).trim();
+    const fresh = tpl.content.firstElementChild;
+    if (!fresh) return;
+    const list = card.querySelector(".rd-list");
+    const freshList = fresh.querySelector(".rd-list");
+    if (list && freshList) list.replaceWith(freshList);
+    else card.replaceWith(fresh);
+  }
+
+  // A redirect in the list opens its modal (the incident modal's dialog).
+  async function openRedirect(id) {
+    const seq = ++requestSeq;
+    dialog.classList.add("narrow");
+    body.innerHTML = '<p class="dialog-loading">Loading redirect…</p>';
+    if (!dialog.open) dialog.showModal();
+    try {
+      const res = await fetch("/redirects/" + encodeURIComponent(id), { headers: { Accept: "text/html" } });
+      const html = await res.text();
+      if (seq === requestSeq) body.innerHTML = html;
+    } catch (err) {
+      if (seq === requestSeq) {
+        body.innerHTML =
+          '<div class="dialog-error"><h2>Could not load the redirect</h2><p>' + escapeHTML(String(err)) + "</p></div>";
+      }
+    }
+  }
+  document.addEventListener("click", (e) => {
+    const row = e.target.closest(".rd-row");
+    if (row) openRedirect(row.dataset.redirect);
+  });
+
+  // To: a PagerDuty user, picked from the selected teams' people or found
+  // by name or email among everyone. The form sends the email.
+  const rdTpl = document.getElementById("rd-pick-tpl");
+  let rdPop = null;
+  let rdOwner = null; // the To button that opened it
+  let rdPeople = null; // the selected teams' people, loaded once per page
+
+  function loadRedirectPeople() {
+    if (!rdPeople) {
+      rdPeople = getJSON("/redirects/people");
+      rdPeople.catch(() => (rdPeople = null)); // try again on the next open
+    }
+    return rdPeople;
+  }
+
+  // Shows the chosen person on the To button and puts their email in the
+  // form; null = nobody chosen.
+  function setRedirectTo(btn, p) {
+    btn.closest(".pop-field").querySelector('input[name="email"]').value = p ? p.email : "";
+    const text = btn.querySelector(".rd-to-text");
+    text.textContent = p ? p.name : "Choose a person";
+    text.classList.toggle("muted", !p);
+    if (p && p.name !== p.email) {
+      const mail = document.createElement("span");
+      mail.className = "muted";
+      mail.textContent = " " + p.email;
+      text.append(mail);
+    }
+  }
+
+  function closeRedirectPick() {
+    if (!rdPop) return;
+    rdPop.remove();
+    rdPop = null;
+    markOpen(rdOwner, false);
+    rdOwner = null;
+    reloadIfDue();
+  }
+
+  // Under the button, or above it when there's more room there.
+  function placeRedirectPick() {
+    const r = rdOwner.getBoundingClientRect();
+    const below = innerHeight - r.bottom >= reListMax + 60 || innerHeight - r.bottom >= r.top;
+    const room = (below ? innerHeight - r.bottom : r.top) - 14;
+    rdPop.querySelector(".re-list").style.maxHeight = Math.max(120, Math.min(reListMax, room - 60)) + "px";
+    placePop(rdPop, rdOwner, below);
+  }
+
+  function openRedirectPick(btn) {
+    const again = rdOwner === btn;
+    closeRedirectPick();
+    if (again) return; // second click on the same button closes it
+    const pop = rdTpl.content.firstElementChild.cloneNode(true);
+    rdPop = pop;
+    rdOwner = btn;
+    (btn.closest("dialog") || document.body).append(pop); // the modal sits above the page
+    markOpen(btn, true);
+    placeRedirectPick();
+
+    const list = pop.querySelector(".re-list");
+    const input = pop.querySelector(".re-input");
+    const st = { data: null, loadErr: "", found: [], searching: false };
+    const note = (text) => {
+      const p = document.createElement("p");
+      p.className = "muted re-note";
+      p.textContent = text;
+      list.append(p);
+    };
+    const item = (p) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "team-opt rd-opt";
+      const name = document.createElement("span");
+      name.className = "team-name";
+      name.textContent = p.name;
+      const mail = document.createElement("span");
+      mail.className = "muted rd-mail";
+      mail.textContent = p.email;
+      b.append(name, mail);
+      b.addEventListener("click", () => {
+        setRedirectTo(btn, p);
+        closeRedirectPick();
+        btn.focus();
+      });
+      list.append(b);
+    };
+
+    function render() {
+      list.textContent = "";
+      if (!st.data) return note(st.loadErr || "Loading…");
+      const q = input.value.trim().toLowerCase();
+      const hit = (p) => !q || p.name.toLowerCase().includes(q) || p.email.toLowerCase().includes(q);
+      const listed = new Set();
+      const group = (label, items) => {
+        items = items.filter((p) => {
+          if (listed.has(p.email)) return false; // each person once
+          listed.add(p.email);
+          return true;
+        });
+        if (!items.length) return;
+        const h = document.createElement("div");
+        h.className = "re-lbl";
+        h.textContent = label;
+        list.append(h);
+        items.forEach(item);
+      };
+      group(st.data.label, st.data.people.filter(hit));
+      group("Other people", st.found);
+      if (!listed.size) note(st.searching ? "Searching…" : q ? "No matching people" : "No people");
+    }
+
+    loadRedirectPeople().then(
+      (d) => (st.data = d),
+      (err) => (st.loadErr = errText(err)),
+    ).finally(() => pop === rdPop && render());
+    render();
+    input.focus();
+
+    let searchTimer;
+    let searchSeq = 0;
+    input.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      const q = input.value.trim();
+      const seq = ++searchSeq;
+      st.searching = q.length >= 2;
+      if (!st.searching) st.found = [];
+      render();
+      if (!st.searching) return;
+      searchTimer = setTimeout(async () => {
+        let found = [];
+        try {
+          found = (await getJSON("/redirects/people?query=" + encodeURIComponent(q))).people || [];
+        } catch {}
+        if (seq !== searchSeq || pop !== rdPop) return; // stale
+        st.found = found;
+        st.searching = false;
+        render();
+      }, 250);
+    });
+  }
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("button.rd-to");
+    if (btn) return openRedirectPick(btn);
+    if (rdPop && outside(e, rdPop)) closeRedirectPick();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !rdPop) return;
+    const owner = rdOwner;
+    if (dialog.contains(rdPop)) e.preventDefault(); // close the picker, not the modal
+    closeRedirectPick();
+    owner.focus();
+  });
+
+  window.addEventListener("resize", () => rdPop && placeRedirectPick());
+  document.addEventListener("scroll", () => rdPop && placeRedirectPick(), true);
+
+  // For (a duration) or Until (a date and time): the other input is
+  // disabled, so the form sends only the one shown.
+  document.addEventListener("click", (e) => {
+    const opt = e.target.closest(".rd-when [data-when]");
+    if (!opt) return;
+    const box = opt.closest(".rd-when");
+    for (const b of box.querySelectorAll("[data-when]")) {
+      const on = b === opt;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+      const input = box.querySelector('input[name="' + b.dataset.when + '"]');
+      input.hidden = input.disabled = !on;
+    }
+    box.querySelector('input[name="' + opt.dataset.when + '"]').focus();
+  });
+
+  // New redirect (the card's form) and Save in the modal. The modal sends
+  // only what was changed: an untouched email stays as it is.
+  document.addEventListener("submit", async (e) => {
+    const form = e.target.closest(".rd-form, .rd-edit");
+    if (!form) return;
+    e.preventDefault();
+    const edit = form.matches(".rd-edit");
+    const btn = form.querySelector('button[type="submit"]');
+    const errBox = form.querySelector(".rd-error");
+    const data = new URLSearchParams(new FormData(form));
+    const email = form.elements.email;
+    if (edit && email.value.trim() === email.dataset.was) data.delete("email");
+    errBox.hidden = true;
+    btn.disabled = true;
+    try {
+      await postJSON(edit ? "/redirects/" + encodeURIComponent(form.dataset.id) : "/redirects", data);
+      if (edit) dialog.close();
+      else {
+        form.reset();
+        const to = form.querySelector(".rd-to");
+        if (to) setRedirectTo(to, null); // a hidden input keeps its value through reset
+      }
+      refreshRedirects().catch(() => {}); // the next auto-refresh shows it anyway
+    } catch (err) {
+      showError(errBox, errText(err));
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // End redirect: the project's alerts go to on-call again.
+  body.addEventListener("click", async (e) => {
+    const btn = e.target.closest(".rd-end");
+    if (!btn || btn.disabled) return;
+    const form = btn.closest(".rd-edit");
+    const errBox = form.querySelector(".rd-error");
+    errBox.hidden = true;
+    btn.disabled = true;
+    try {
+      await postJSON("/redirects/" + encodeURIComponent(form.dataset.id) + "/end", new URLSearchParams());
+      dialog.close();
+      refreshRedirects().catch(() => {}); // the next auto-refresh shows it anyway
+    } catch (err) {
+      btn.disabled = false;
+      showError(errBox, errText(err));
+    }
+  });
+
   // Rows per page and the on-call schedule: each option's value is the URL to open.
   document.addEventListener("change", (e) => {
     if (e.target.matches("select.page-size, select.cal-schedule")) location.href = e.target.value;
@@ -1343,10 +1614,6 @@
   // profile. The list comes from the browser; the server checks the name.
   const tzBtn = document.querySelector(".tz-btn");
   let tzPop = null;
-  // Old IANA names some browsers still report (same list as the server's).
-  const tzAliases = { "Europe/Kiev": "Europe/Kyiv", "Europe/Uzhgorod": "Europe/Kyiv", "Europe/Zaporozhye": "Europe/Kyiv",
-    "Asia/Calcutta": "Asia/Kolkata", "Asia/Saigon": "Asia/Ho_Chi_Minh", "Asia/Katmandu": "Asia/Kathmandu", "Asia/Rangoon": "Asia/Yangon" };
-  const canonTZ = (z) => tzAliases[z] || z;
   const browserTZ = canonTZ(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const commonTZ = ["UTC", "Europe/Kyiv", "Europe/Warsaw", "Europe/Berlin", "Europe/London",
     "America/New_York", "America/Chicago", "America/Los_Angeles", "Asia/Tokyo"];
@@ -1374,8 +1641,7 @@
     if (!tzPop) return;
     tzPop.remove();
     tzPop = null;
-    tzBtn.classList.remove("open");
-    tzBtn.setAttribute("aria-expanded", "false");
+    markOpen(tzBtn, false);
     reloadIfDue();
   }
 
@@ -1419,13 +1685,11 @@
     hits.forEach((z) => add(z, z, tzOffset(z), !auto && z === current));
   }
 
-  tzBtn?.addEventListener("click", (e) => {
-    e.stopPropagation();
+  tzBtn?.addEventListener("click", () => {
     if (tzPop) return closeTZ();
     tzPop = document.getElementById("tz-pop-tpl").content.firstElementChild.cloneNode(true);
     tzBtn.after(tzPop);
-    tzBtn.classList.add("open");
-    tzBtn.setAttribute("aria-expanded", "true");
+    markOpen(tzBtn, true);
     renderTZ("");
     const input = tzPop.querySelector(".tz-input");
     input.addEventListener("input", () => renderTZ(input.value));
@@ -1442,7 +1706,7 @@
     if (!tzPop) return;
     const opt = e.target.closest(".tz-opt");
     if (!opt) {
-      if (outside(e, tzPop)) closeTZ();
+      if (outside(e, tzPop) && !tzBtn.contains(e.target)) closeTZ();
       return;
     }
     const err = tzPop.querySelector(".tz-error");
@@ -1451,8 +1715,7 @@
       await postJSON("/settings/timezone", new URLSearchParams({ tz: opt.dataset.value }));
       location.reload(); // re-render every time on the page in the new zone
     } catch (ex) {
-      err.textContent = ex.message || String(ex);
-      err.hidden = false;
+      showError(err, errText(ex));
     }
   });
 
@@ -1499,7 +1762,7 @@
       try {
         await postJSON("/settings/tabs", new URLSearchParams({ order: order.map((el) => el.dataset.tabKey).join(",") }));
       } catch (err) {
-        showToast("Couldn't save the tab order: " + (err.message || String(err)), true);
+        showToast("Couldn't save the tab order: " + errText(err), true);
       }
       reloadIfDue();
     });

@@ -119,6 +119,28 @@ and comes back there; Rows mode shows the regular tabs in the same order.
 user's profile, default 20) and page links (`?page=2`). In Rows mode a group with its
 incidents counts as one row. Changing the tab, sort or page size goes back to page 1.
 
+**Redirect alerts** (top of the sidebar, only with `REDIRECTOR_URL` and `REDIRECTOR_TOKEN`)
+sends a project's alerts to another person for a while, through pd-redirector. Its token
+stays on the server; the page never sees it.
+- The form: **Project** (the projects pd-redirector has seen), **To** (a PagerDuty user,
+  picked like in Reassign: the selected teams' people, and a search by name or email
+  over everyone; pd-redirector gets their email) and **How long**: **For** a duration
+  (`2h`, `90m`, `1h30m`) or **Until** a
+  date and time in the user's time zone. A project has at most one redirect; pd-redirector
+  refuses a second one and its message is shown under the form.
+- Under the form, the active redirects: project → email, until when. A click opens the
+  redirect in the modal: who gets the alerts, until when, when and by whom it was created
+  and, once it was changed, when and by whom it was last changed. There you pick another
+  person and/or a new end (what isn't changed stays) and **Save**, or **End redirect** to
+  send the project's alerts to on-call again now. The list updates without reloading the page.
+- pd-redirector records who creates and changes a redirect (`created_by`, `updated_by`):
+  the board sends the email of the PagerDuty user it acts as, the same user as for
+  Acknowledge and Resolve (`GET /users/me`). An account-level API key has no user, so with
+  one redirects are view-only: a warning instead of the form and in the modal, no Save
+  and no End redirect, and the server refuses such changes too.
+- Folds like On call now and the calendar (same `pdboard_side` cookie). The list is cached
+  for 10 seconds and fetched again after every change made on the board.
+
 **On call** (sidebar on the right, under the table on narrow screens), for the picked
 teams: the schedules their escalation policies page (schedules rarely name their team, so
 PagerDuty's team filter on schedules alone finds nothing), plus schedules tagged with the
@@ -129,6 +151,10 @@ services if the policies carry no team); everything the credential sees for All 
 - A **month calendar** with each day's on-call person (initials, a colour per person, the
   exact shifts on hover). ‹ › change the month (PagerDuty gives up to 90 days ahead); with
   several schedules a list picks one, saved in the profile.
+- Both panels fold by their header row (the chevron, or anywhere but the links, ‹ › and
+  the list): On call now keeps its title and schedule, the calendar shows "Calendar" and
+  the month. Which are folded is remembered in this browser (the `pdboard_side` cookie,
+  which the server reads, so the auto-refresh doesn't make them blink).
 - Times follow the user's time zone. Answers are cached per credential for 3 minutes.
 - Needs `oncalls.read`, `schedules.read` and `escalation_policies.read`: a read-only account key has them; the
   PagerDuty OAuth app must have these scopes (users sign in again after adding them).
@@ -242,7 +268,18 @@ docker compose up -d --build
 open http://localhost:8080
 ```
 
-Locally without Docker (the Go module lives in `src/`):
+**Version.** The board shows the copyright year, its name (a link to the repository) and its
+version centred at the bottom, under a line across the table and the sidebar
+(`© 2026 PD Board · v1.2.3`). The version is built
+into the binary from `git describe --tags --always`: CI does that by itself (`v1.2.3` on a
+tag, `v1.2.3-4-gabc1234` after it, the short commit before the first tag). Compose takes
+it from `VERSION`, `dev` without it:
+
+```bash
+VERSION=$(git describe --tags --always --dirty) docker compose up -d --build
+```
+
+Locally without Docker (the Go module lives in `src/`; the version is `dev`):
 
 ```bash
 cd src && set -a && source ../.env && set +a && go run ./cmd/pdboard
@@ -267,6 +304,8 @@ cd src && set -a && source ../.env && set +a && go run ./cmd/pdboard
 | `PD_OAUTH_URL` | `https://identity.pagerduty.com` | PagerDuty OAuth server |
 | `SESSION_TTL` | `12h` | how long a sign-in lasts, min `5m` |
 | `SESSION_SECRET` | generated into `session.key` next to `DB_FILE` | at least 32 characters |
+| `REDIRECTOR_URL` | — | pd-redirector's address without `/api/v1`, e.g. `http://pd-redirector:8080`; with `REDIRECTOR_TOKEN` shows the Redirect alerts card |
+| `REDIRECTOR_TOKEN` | — | pd-redirector's `API_TOKEN` (server-side only) |
 
 ## Layout
 
@@ -274,7 +313,8 @@ cd src && set -a && source ../.env && set +a && go run ./cmd/pdboard
 README.md
 docker-compose.yml       run with `docker compose up -d --build` from here
 .env.example             copy to .env (never committed)
-docker/Dockerfile        image build; context is src/, so .env and docs never enter it
+Dockerfile               image build from here; .dockerignore lets only src/ in (no .env, .git, docs)
+.dockerignore
 docs/                    PagerDuty API notes
 src/                     Go code (module pdboard)
   go.mod, go.sum
@@ -284,6 +324,7 @@ src/                     Go code (module pdboard)
                          in-memory PD credentials, login and API key pages
   internal/workspace     one in-memory board per PagerDuty credential, stopped on sign-out or idle
   internal/pagerduty     REST client: pagination, 429/5xx retry with ratelimit-reset
+  internal/redirector    pd-redirector API client (Redirect alerts)
   internal/board         poller cache, HTTP handlers, sorting, embedded templates/CSS/JS
   internal/groups        title-pattern groups (matching, validation)
   internal/profiles      per-user settings in SQLite (groups, Tabs/Rows)
@@ -299,7 +340,12 @@ Tests:
 cd src && go test ./...
 ```
 
-Without compose: `docker build -f docker/Dockerfile -t pdboard:local src`.
+Without compose:
+
+```bash
+VERSION=$(git describe --tags --always --dirty)
+docker build --build-arg VERSION="$VERSION" -t pd-board:"$VERSION" .
+```
 
 ## Kubernetes
 
@@ -336,12 +382,12 @@ settings are in one SQLite file, so use `replicas: 1`, `strategy: Recreate` and 
 ```yaml
 containers:
   - name: pdboard
-    image: ghcr.io/alex-omk/pd_board:latest
+    image: ghcr.io/alex-omk/pd_board:1.2.3   # a release tag; there is no latest
     ports:
       - { name: http, containerPort: 8080 }
       - { name: metrics, containerPort: 9090 }
     envFrom:
-      - secretRef: { name: pdboard }     # BOARD_*, OIDC_*, PD_OAUTH_*, SESSION_SECRET
+      - secretRef: { name: pdboard }     # BOARD_*, OIDC_*, PD_OAUTH_*, SESSION_SECRET, REDIRECTOR_*
     livenessProbe:
       httpGet: { path: /livez, port: http }
       periodSeconds: 10
@@ -361,24 +407,42 @@ terminationGracePeriodSeconds: 30
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push to `main`, on pull requests and by hand
-(Actions → CI → Run workflow):
+`.github/workflows/ci.yml` runs on every push to `main`, on `v*` tags, on pull requests and
+by hand (Actions → CI → Run workflow):
 
 - **Format, vet, tests**: `gofmt`, `go mod tidy` must change nothing, `go vet`,
   `go test -race`, on the latest Go 1.26.x.
 - **Known vulnerabilities**: `govulncheck` on the code and its dependencies.
-- **Docker image** (after both jobs above pass): builds `docker/Dockerfile` with layer
-  caching, starts it read-only with a volume on `/data` and a local sign-in, and checks
-  `/livez`, `/readyz`, `/metrics`, `/login` and the redirect to the login page. On pull requests it stops here.
-- **Publish**: on pushes to `main` and `v*` tags the image is pushed to GitHub Container
-  Registry as `ghcr.io/alex-omk/pd_board`, for `linux/amd64` and `linux/arm64`. Nothing has
-  to be created by hand: the workflow logs in with the built-in `GITHUB_TOKEN`
+- **Docker image**, only for a `v*` tag, after both jobs above pass. Pushes to `main` and pull
+  requests stop at the tests. The tagged commit must be in `main`, otherwise the job fails.
+  It builds `Dockerfile` (version from `git describe --tags --always`, shown at the bottom of
+  the board) with layer caching, starts it read-only with a volume on `/data` and a local
+  sign-in, and checks `/livez`, `/readyz`, `/metrics`, `/login` and the redirect to the login
+  page.
+- **Publish**: then the image is pushed to GitHub Container Registry as
+  `ghcr.io/alex-omk/pd_board`, for `linux/amd64` and `linux/arm64`. Nothing has to be
+  created by hand: the workflow logs in with the built-in `GITHUB_TOKEN`
   (`packages: write`) and the first push creates the package, linked to this repository.
 
 | Event | Image tags |
 |---|---|
-| push to `main` | `latest`, `sha-<short commit>` |
-| tag `v1.2.3` | `1.2.3`, `1.2`, `sha-<short commit>` |
+| tag `v1.2.3` on `main` | `1.2.3`, `1.2`, `sha-<short commit>` |
+
+There is no `latest`: a deploy names the version it runs.
+
+A release is a tag on a commit that is already in `main`:
+
+```bash
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+- **Clean up old images** (after a publish): [`dataaxiom/ghcr-cleanup-action`](https://github.com/marketplace/actions/ghcr-io-cleanup-action)
+  keeps the 5 newest tagged images and deletes the older ones and untagged leftovers; an
+  image's amd64 and arm64 parts and attestations go with it, so the images kept stay whole.
+  It starts with `dry-run: true` (it only logs what it would delete): check the first run's
+  log, then remove that line from the workflow. Deleting needs the repository to have the
+  **Admin** role on the package: Package settings → Manage Actions access.
 
 A new package usually starts **private**. To pull it without logging in, open the package
 (repository page → Packages → pd_board → Package settings) and change its visibility to
@@ -386,5 +450,5 @@ public. Otherwise log in first with a personal access token that has `read:packa
 
 ```bash
 echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
-docker pull ghcr.io/alex-omk/pd_board:latest
+docker pull ghcr.io/alex-omk/pd_board:1.2.3
 ```

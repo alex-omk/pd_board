@@ -1,0 +1,59 @@
+{{- if .ErrorTitle}}
+<div class="dialog-error">
+  <h2 id="incident-title">{{.ErrorTitle}}</h2>
+  {{if .Error}}<p>{{.Error}}</p>{{end}}
+</div>
+{{- else}}
+<header class="inc-head">
+  <div class="badges">
+    <span class="status">redirect</span>
+    <span class="num">{{.ID}}</span>
+  </div>
+  <h2 id="incident-title">{{.Project}}</h2>
+</header>
+
+<section class="inc-section">
+  <dl class="facts compact">
+    <dt>To</dt><dd>{{.Email}}</dd>
+    <dt>Until</dt><dd>{{.Until}}{{if .In}} <span class="muted">· {{.In}}</span>{{end}}</dd>
+    <dt>Created</dt><dd>{{.Created}}</dd>
+    {{- with .CreatedBy}}
+    <dt>Created by</dt><dd>{{.}}</dd>
+    {{- end}}
+    {{- if .Updated}}
+    <dt>Updated</dt><dd>{{.Updated}}</dd>
+    {{- with .UpdatedBy}}
+    <dt>Updated by</dt><dd>{{.}}</dd>
+    {{- end}}
+    {{- end}}
+  </dl>
+</section>
+
+<section class="inc-section">
+  <h3>Change</h3>
+  {{- if .ViewOnly}}
+  <p class="rd-warn">Changing or ending redirects isn't available: the board is signed in with an account-level API key, which has no PagerDuty user.</p>
+  {{- else}}
+  <form class="rd-edit" data-id="{{.ID}}" autocomplete="off">
+    <div class="pop-field">
+      <span class="pop-label">To</span>
+      {{if .Pick}}
+      <button type="button" class="pop-input rd-to" aria-haspopup="dialog" aria-expanded="false" aria-label="To"><span class="rd-to-text">{{.Email}}</span>{{template "icon-chevron-down"}}</button>
+      <input type="hidden" name="email" value="{{.Email}}" data-was="{{.Email}}">
+      {{else}}
+      <input name="email" type="email" class="pop-input" value="{{.Email}}" data-was="{{.Email}}" aria-label="To">
+      {{end}}
+    </div>
+    <div class="pop-field">
+      <span class="pop-label">How long</span>
+      {{template "redirect-when" false}}
+    </div>
+    <p class="rd-error" role="alert" hidden></p>
+    <div class="inc-actions">
+      <button type="submit" class="act act-primary">Save</button>
+      <button type="button" class="act act-end rd-end">{{template "icon-x"}}<span class="act-label">End redirect</span></button>
+    </div>
+  </form>
+  {{- end}}
+</section>
+{{- end}}

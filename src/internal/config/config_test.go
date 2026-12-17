@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -29,9 +30,7 @@ func TestLoad(t *testing.T) {
 func TestLoadErrors(t *testing.T) {
 	base := func(extra map[string]string) func(string) string {
 		m := map[string]string{"BOARD_USERNAME": "u", "BOARD_PASSWORD": "p"}
-		for k, v := range extra {
-			m[k] = v
-		}
+		maps.Copy(m, extra)
 		return env(m)
 	}
 	if _, err := load(env(nil)); err == nil {
@@ -122,6 +121,32 @@ func TestLoadPorts(t *testing.T) {
 	} {
 		bad["BOARD_USERNAME"], bad["BOARD_PASSWORD"] = "u", "p"
 		if _, err := load(env(bad)); err == nil {
+			t.Errorf("%v must fail", bad)
+		}
+	}
+}
+
+func TestLoadRedirector(t *testing.T) {
+	with := func(extra map[string]string) (Config, error) {
+		m := map[string]string{"BOARD_USERNAME": "u", "BOARD_PASSWORD": "p"}
+		maps.Copy(m, extra)
+		return load(env(m))
+	}
+	c, err := with(nil)
+	if err != nil || c.Redirector != nil {
+		t.Errorf("unset: redirector = %+v, err %v", c.Redirector, err)
+	}
+	c, err = with(map[string]string{"REDIRECTOR_URL": " http://pd-redirector:8080/ ", "REDIRECTOR_TOKEN": "t"})
+	if err != nil || c.Redirector == nil || *c.Redirector != (Redirector{URL: "http://pd-redirector:8080", Token: "t"}) {
+		t.Errorf("set: redirector = %+v, err %v", c.Redirector, err)
+	}
+	for _, bad := range []map[string]string{
+		{"REDIRECTOR_URL": "http://pd-redirector:8080"},
+		{"REDIRECTOR_TOKEN": "t"},
+		{"REDIRECTOR_URL": "pd-redirector:8080", "REDIRECTOR_TOKEN": "t"},
+		{"REDIRECTOR_URL": "ftp://pd-redirector", "REDIRECTOR_TOKEN": "t"},
+	} {
+		if _, err := with(bad); err == nil {
 			t.Errorf("%v must fail", bad)
 		}
 	}

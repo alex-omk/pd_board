@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func filtered(t *testing.T, query string, af assigneeFilter) pageData {
 func afTabCounts(d pageData) string {
 	var out []string
 	for _, tv := range d.Tabs {
-		out = append(out, tv.Key+"="+itoa(tv.Count))
+		out = append(out, tv.Key+"="+strconv.Itoa(tv.Count))
 	}
 	return strings.Join(out, " ")
 }
@@ -48,7 +49,7 @@ func afTabCounts(d pageData) string {
 func people(v *assigneeFilterView) string {
 	var out []string
 	for _, o := range v.People {
-		s := o.Name + "=" + itoa(o.Count)
+		s := o.Name + "=" + strconv.Itoa(o.Count)
 		if o.Selected {
 			s += "*"
 		}

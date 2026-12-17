@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -36,7 +37,7 @@ func (f *fakePeople) SearchUsers(_ context.Context, q string) ([]pagerduty.User,
 	f.mu.Lock()
 	f.queries = append(f.queries, q)
 	f.mu.Unlock()
-	return []pagerduty.User{{ID: "U8", Name: "Found " + q}}, f.err
+	return []pagerduty.User{{ID: "U8", Name: "Found " + q, Email: "found@example.com"}}, f.err
 }
 
 func (f *fakePeople) ListEscalationPolicies(context.Context, []string) ([]pagerduty.EscalationPolicy, error) {
@@ -217,7 +218,7 @@ func TestReassignEndpoint(t *testing.T) {
 
 	tooMany := url.Values{"id": {"A"}}
 	for i := range maxReassignUsers + 1 {
-		tooMany.Add("user", "U"+itoa(i))
+		tooMany.Add("user", "U"+strconv.Itoa(i))
 	}
 	for name, form := range map[string]url.Values{
 		"nobody":       {"id": {"A"}},

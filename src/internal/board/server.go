@@ -97,7 +97,10 @@ type Deps struct {
 	Teams *TeamsCache
 	// People feeds the Reassign picker; nil (or no Actions) hides Reassign.
 	People *PeopleCache
-	Log    *slog.Logger
+	// Redirects feeds the "Redirect alerts" card; nil hides it.
+	Redirects *Redirects
+	Version   string // pd_board's version, shown at the bottom; "" = none
+	Log       *slog.Logger
 	// UserName returns the signed-in user's display name; nil = no sign-in.
 	UserName func(*http.Request) string
 	// UserKey identifies the signed-in user (which teams they poll for).
@@ -111,7 +114,9 @@ type Server struct {
 	handler http.Handler
 }
 
-func NewServer(d Deps) (*Server, error) {
+// pageTemplates are parsed once for the process: every board (one per
+// credential) shares them, and executing html/template concurrently is safe.
+var pageTemplates = sync.OnceValues(func() (*template.Template, error) {
 	funcs := template.FuncMap{
 		// rowCtx passes one incident row plus the page to the "incident-row" template.
 		"rowCtx": func(r any, p pageData) rowCtx {
@@ -124,14 +129,18 @@ func NewServer(d Deps) (*Server, error) {
 			return rowCtx{Page: p}
 		},
 	}
-	tmpl, err := template.New("").Funcs(funcs).ParseFS(webFS, "web/templates/*.html")
+	return template.New("").Funcs(funcs).ParseFS(webFS, "web/templates/*.html")
+})
+
+func NewServer(d Deps) (*Server, error) {
+	tmpl, err := pageTemplates()
 	if err != nil {
 		return nil, err
 	}
 	s := &Server{Deps: d, tmpl: tmpl, now: time.Now}
 	mux := http.NewServeMux()
-	for _, rt := range routes {
-		mux.HandleFunc(rt.pattern, rt.handler(s))
+	for _, rt := range s.routes() {
+		mux.HandleFunc(rt.pattern, rt.handler)
 	}
 	// Rejects cross-site POSTs (CSRF) based on Sec-Fetch-Site / Origin.
 	s.handler = http.NewCrossOriginProtection().Handler(mux)
@@ -147,36 +156,47 @@ func (s *Server) userKey(r *http.Request) string {
 	return s.UserKey(r)
 }
 
-// routes are the board's pages and actions. RoutePattern names requests by
-// the same patterns (for metrics).
-var routes = []struct {
+type route struct {
 	pattern string
-	handler func(*Server) http.HandlerFunc
-}{
-	{"GET /{$}", func(s *Server) http.HandlerFunc { return s.handleIndex }},
-	{"GET /incidents/{id}", func(s *Server) http.HandlerFunc { return s.handleIncident }},
-	{"POST /refresh", func(s *Server) http.HandlerFunc { return s.handleRefresh }},
-	{"POST /incidents/bulk", func(s *Server) http.HandlerFunc { return s.handleBulk }},
-	{"POST /incidents/{id}/acknowledge", func(s *Server) http.HandlerFunc { return s.handleStatus("acknowledge") }},
-	{"POST /incidents/{id}/resolve", func(s *Server) http.HandlerFunc { return s.handleStatus("resolve") }},
-	{"POST /incidents/reassign", func(s *Server) http.HandlerFunc { return s.handleReassign }},
-	{"POST /incidents/snooze", func(s *Server) http.HandlerFunc { return s.handleSnooze }},
-	{"GET /reassign/options", func(s *Server) http.HandlerFunc { return s.handleReassignOptions }},
-	{"GET /reassign/search", func(s *Server) http.HandlerFunc { return s.handleReassignSearch }},
-	{"GET /groups/preview", func(s *Server) http.HandlerFunc { return s.handleGroupPreview }},
-	{"POST /groups", func(s *Server) http.HandlerFunc { return s.handleGroupCreate }},
-	{"POST /groups/{id}", func(s *Server) http.HandlerFunc { return s.handleGroupUpdate }},
-	{"POST /groups/{id}/delete", func(s *Server) http.HandlerFunc { return s.handleGroupDelete }},
-	{"POST /settings/timezone", func(s *Server) http.HandlerFunc { return s.handleTimeZone }},
-	{"POST /settings/teams", func(s *Server) http.HandlerFunc { return s.handleTeams }},
-	{"POST /settings/assignees", func(s *Server) http.HandlerFunc { return s.handleAssignees }},
-	{"POST /settings/tabs", func(s *Server) http.HandlerFunc { return s.handleTabOrder }},
-	{"GET /oncall", func(s *Server) http.HandlerFunc { return s.handleOnCall }},
+	handler http.HandlerFunc
 }
 
+// routes are the board's pages and actions. RoutePattern names requests by
+// the same patterns (for metrics).
+func (s *Server) routes() []route {
+	return []route{
+		{"GET /{$}", s.handleIndex},
+		{"GET /incidents/{id}", s.handleIncident},
+		{"POST /refresh", s.handleRefresh},
+		{"POST /incidents/bulk", s.handleBulk},
+		{"POST /incidents/{id}/acknowledge", s.handleStatus("acknowledge")},
+		{"POST /incidents/{id}/resolve", s.handleStatus("resolve")},
+		{"POST /incidents/reassign", s.handleReassign},
+		{"POST /incidents/snooze", s.handleSnooze},
+		{"GET /reassign/options", s.handleReassignOptions},
+		{"GET /reassign/search", s.handleReassignSearch},
+		{"GET /groups/preview", s.handleGroupPreview},
+		{"POST /groups", s.handleGroupCreate},
+		{"POST /groups/{id}", s.handleGroupUpdate},
+		{"POST /groups/{id}/delete", s.handleGroupDelete},
+		{"POST /settings/timezone", s.handleTimeZone},
+		{"POST /settings/teams", s.handleTeams},
+		{"POST /settings/assignees", s.handleAssignees},
+		{"POST /settings/tabs", s.handleTabOrder},
+		{"GET /oncall", s.handleOnCall},
+		{"GET /redirects", s.redirectsOn(s.handleRedirects)},
+		{"GET /redirects/people", s.redirectsOn(s.handleRedirectPeople)},
+		{"GET /redirects/{id}", s.redirectsOn(s.handleRedirect)},
+		{"POST /redirects", s.redirectsOn(s.handleRedirectCreate)},
+		{"POST /redirects/{id}", s.redirectsOn(s.handleRedirectUpdate)},
+		{"POST /redirects/{id}/end", s.redirectsOn(s.handleRedirectEnd)},
+	}
+}
+
+// routeMux matches requests to the patterns only (handlers do nothing).
 var routeMux = func() *http.ServeMux {
 	m := http.NewServeMux()
-	for _, rt := range routes {
+	for _, rt := range (&Server{}).routes() {
 		m.HandleFunc(rt.pattern, func(http.ResponseWriter, *http.Request) {})
 	}
 	return m
@@ -199,14 +219,15 @@ func StaticHandler() (http.Handler, error) {
 	return http.StripPrefix("/static/", http.FileServerFS(static)), nil
 }
 
-func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	st := s.Settings(r)
-	q := r.URL.Query()
+// saveQuerySettings saves what the page's own controls put in the query —
+// ?groups=tabs|rows (the switch), ?size=10|20|50 (rows per page) and
+// ?sched=<id> (the on-call sidebar's schedule) — and fills in the saved
+// group mode and page size when the query has none.
+func (s *Server) saveQuerySettings(st Settings, q url.Values) {
 	mode, err := st.GroupMode()
 	if err != nil {
 		s.Log.Error("load settings", "err", err)
 	}
-	// ?groups=tabs|rows (the switch) changes the user's saved choice.
 	if m := q.Get("groups"); m == modeRows || m == modeTabs {
 		if m != mode {
 			if err := st.SetGroupMode(m); err != nil {
@@ -216,7 +237,6 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	} else {
 		q.Set("groups", mode)
 	}
-	// ?size=10|20|50 (the rows-per-page list) changes the saved choice.
 	if n, err := strconv.Atoi(q.Get("size")); err == nil && slices.Contains(pageSizes, n) {
 		if cur, _ := st.PageSize(); cur != n {
 			if err := st.SetPageSize(n); err != nil {
@@ -227,14 +247,19 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	} else if n, err := st.PageSize(); err == nil {
 		q.Set("size", strconv.Itoa(n))
 	}
-	// ?sched=<id> (the schedule list in the on-call sidebar) is saved too.
 	if id := q.Get("sched"); id != "" && incidentIDRe.MatchString(id) {
-		if cur, _ := st.OnCallSchedule(); cur == id {
-			// already saved
-		} else if err := st.SetOnCallSchedule(id); err != nil {
-			s.Log.Error("save on-call schedule", "err", err)
+		if cur, _ := st.OnCallSchedule(); cur != id {
+			if err := st.SetOnCallSchedule(id); err != nil {
+				s.Log.Error("save on-call schedule", "err", err)
+			}
 		}
 	}
+}
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	st := s.Settings(r)
+	q := r.URL.Query()
+	s.saveQuerySettings(st, q)
 	gl, err := st.All()
 	if err != nil {
 		s.Log.Error("load groups", "err", err)
@@ -247,8 +272,10 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// the page afterwards (GET /oncall), so it never delays the table.
 	sel, _ := s.teamSelection(r.Context(), st)
 	var picker *teamPickerView
+	var redirects *redirectsView
 	var wg sync.WaitGroup
 	wg.Go(func() { picker = s.teamPicker(r.Context(), sel) })
+	wg.Go(func() { redirects = s.buildRedirects(r, loc) })
 	s.Snapshots.Want(r.Context(), s.userKey(r), sel.IDs)
 	wg.Wait()
 	af := s.loadAssigneeFilter(st)
@@ -265,6 +292,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// 30 s auto-refresh and tab changes don't make it blink); only the very
 	// first time is it loaded separately after the page.
 	if v, ok := s.buildOnCall(r.Context(), st, q, data.Self, loc, s.now(), sel.IDs, true); ok {
+		if v != nil {
+			v.foldPanels(r)
+		}
 		data.OnCall = v
 	} else if s.OnCall != nil {
 		oq := url.Values{"base": {data.Self}}
@@ -275,6 +305,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 		data.OnCallURL = "/oncall?" + oq.Encode()
 	}
+	data.Redirects = redirects
+	data.Version, data.Year = s.Version, s.now().Year()
 	data.ActionsEnabled = s.Actions != nil
 	data.ReassignEnabled = s.reassignEnabled()
 	if s.UserName != nil {
@@ -296,6 +328,7 @@ func (s *Server) handleOnCall(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	v.foldPanels(r)
 	s.render(w, http.StatusOK, "oncall", v)
 }
 
@@ -364,7 +397,7 @@ func (s *Server) location(r *http.Request, st Settings) (loc *time.Location, aut
 func (s *Server) handleTimeZone(w http.ResponseWriter, r *http.Request) {
 	tz := canonicalZone(strings.TrimSpace(r.FormValue("tz")))
 	if err := s.Settings(r).SetTimeZone(tz); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Couldn't save the time zone: " + err.Error()})
+		writeError(w, http.StatusBadRequest, "Couldn't save the time zone: "+err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"tz": tz})
@@ -411,7 +444,7 @@ func (s *Server) handleGroupPreview(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGroupUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !groups.ValidID(id) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid group ID"})
+		writeError(w, http.StatusBadRequest, "Invalid group ID")
 		return
 	}
 	g, err := s.Settings(r).Update(id, r.FormValue("name"), r.FormValue("pattern"))
@@ -421,16 +454,11 @@ func (s *Server) handleGroupUpdate(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusNotFound
 		}
 		s.Log.Warn("update group", "id", id, "err", err)
-		writeJSON(w, status, map[string]string{"error": "Couldn't save the group: " + err.Error()})
+		writeError(w, status, "Couldn't save the group: "+err.Error())
 		return
 	}
 	s.Log.Info("group updated", "id", g.ID, "name", g.Name, "pattern", g.Pattern)
-	target := groupTarget(r.FormValue("back"), g.ID)
-	if strings.Contains(r.Header.Get("Accept"), "application/json") {
-		writeJSON(w, http.StatusOK, map[string]string{"url": target})
-		return
-	}
-	http.Redirect(w, r, target, http.StatusSeeOther)
+	sendTo(w, r, groupTarget(r.FormValue("back"), g.ID))
 }
 
 // handleGroupCreate adds a group and sends the browser to its new tab,
@@ -439,12 +467,17 @@ func (s *Server) handleGroupCreate(w http.ResponseWriter, r *http.Request) {
 	g, err := s.Settings(r).Add(r.FormValue("name"), r.FormValue("pattern"))
 	if err != nil {
 		s.Log.Warn("create group", "err", err)
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Couldn't create the group: " + err.Error()})
+		writeError(w, http.StatusBadRequest, "Couldn't create the group: "+err.Error())
 		return
 	}
 	s.Log.Info("group created", "id", g.ID, "name", g.Name, "pattern", g.Pattern)
-	target := groupTarget(r.FormValue("back"), g.ID)
-	if strings.Contains(r.Header.Get("Accept"), "application/json") {
+	sendTo(w, r, groupTarget(r.FormValue("back"), g.ID))
+}
+
+// sendTo sends the browser to target: as {"url": target} to the page's own
+// fetch, which goes there itself, else as a redirect.
+func sendTo(w http.ResponseWriter, r *http.Request, target string) {
+	if wantsJSON(r) {
 		writeJSON(w, http.StatusOK, map[string]string{"url": target})
 		return
 	}
@@ -493,7 +526,7 @@ func (s *Server) handleTabOrder(w http.ResponseWriter, r *http.Request) {
 	gl, err := st.All()
 	if err != nil {
 		s.Log.Error("load groups", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't load your groups"})
+		writeError(w, http.StatusInternalServerError, "Couldn't load your groups")
 		return
 	}
 	saved, err := st.TabOrder()
@@ -503,7 +536,7 @@ func (s *Server) handleTabOrder(w http.ResponseWriter, r *http.Request) {
 	all := tabKeys(gl, saved)
 	if err := st.SetTabOrder(newTabOrder(all, strings.Split(r.FormValue("order"), ","))); err != nil {
 		s.Log.Error("save tab order", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't save the tab order"})
+		writeError(w, http.StatusInternalServerError, "Couldn't save the tab order")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -517,7 +550,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	s.Snapshots.RefreshNow(ctx, refreshMinAge)
 
 	snap := s.Snapshots.Snapshot()
-	if strings.Contains(r.Header.Get("Accept"), "application/json") {
+	if wantsJSON(r) {
 		resp := map[string]string{"updated_at": snap.UpdatedAt.Format(time.RFC3339)}
 		status := http.StatusOK
 		if snap.Err != nil {
@@ -534,10 +567,10 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 // (no JS) is redirected back to the board.
 func (s *Server) handleStatus(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		wantsJSON := strings.Contains(r.Header.Get("Accept"), "application/json")
+		asJSON := wantsJSON(r)
 		fail := func(status int, msg string) {
-			if wantsJSON {
-				writeJSON(w, status, map[string]string{"error": msg})
+			if asJSON {
+				writeError(w, status, msg)
 				return
 			}
 			http.Error(w, msg, status)
@@ -555,10 +588,7 @@ func (s *Server) handleStatus(action string) http.HandlerFunc {
 
 		ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
 		defer cancel()
-		do, newStatus := s.Actions.Acknowledge, pagerduty.StatusAcknowledged
-		if action == "resolve" {
-			do, newStatus = s.Actions.Resolve, pagerduty.StatusResolved
-		}
+		do, newStatus := s.statusAction(action)
 		if err := do(ctx, id); err != nil {
 			if errors.Is(err, ErrAlreadyResolved) {
 				fail(http.StatusConflict, err.Error())
@@ -566,18 +596,17 @@ func (s *Server) handleStatus(action string) http.HandlerFunc {
 			}
 			s.Log.Error(action, "id", id, "err", err)
 			status := http.StatusBadGateway
-			var apiErr *pagerduty.APIError
 			// 401 from PagerDuty means a bad API token, not an expired board
 			// session: keep it 502 so the page doesn't send the user to /login.
-			if errors.As(err, &apiErr) && apiErr.StatusCode < 500 && apiErr.StatusCode != http.StatusTooManyRequests &&
-				apiErr.StatusCode != http.StatusUnauthorized {
-				status = apiErr.StatusCode
+			if pd := pagerduty.StatusCode(err); pd != 0 && pd < 500 && pd != http.StatusTooManyRequests &&
+				pd != http.StatusUnauthorized {
+				status = pd
 			}
 			fail(status, "Couldn't "+action+": "+err.Error())
 			return
 		}
 
-		if wantsJSON {
+		if asJSON {
 			writeJSON(w, http.StatusOK, map[string]string{"status": newStatus})
 			return
 		}
@@ -599,34 +628,20 @@ type bulkResult struct {
 // action=acknowledge|resolve and repeated id=...). Each one goes through the
 // same checks as the row buttons; results are reported per incident.
 func (s *Server) handleBulk(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request"})
-		return
-	}
-	action := r.PostForm.Get("action")
-	ids := r.PostForm["id"]
-	switch {
-	case s.Actions == nil:
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Changing incidents is not available"})
-		return
-	case action != "acknowledge" && action != "resolve":
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown action"})
-		return
-	}
-	if msg := checkIDs(ids); msg != "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
-		return
-	}
-
-	results := eachIncident(r.Context(), ids, func(ctx context.Context, id string) bulkResult {
-		res := bulkResult{ID: id}
-		var err error
-		if action == "resolve" {
-			err, res.Status = s.Actions.Resolve(ctx, id), pagerduty.StatusResolved
-		} else {
-			err, res.Status = s.Actions.Acknowledge(ctx, id), pagerduty.StatusAcknowledged
+	form, ok := s.batchForm(w, r, func(form url.Values) string {
+		if a := form.Get("action"); a != "acknowledge" && a != "resolve" {
+			return "Unknown action"
 		}
-		switch {
+		return ""
+	})
+	if !ok {
+		return
+	}
+	action, ids := form.Get("action"), form["id"]
+	do, status := s.statusAction(action)
+	results := eachIncident(r.Context(), ids, func(ctx context.Context, id string) bulkResult {
+		res := bulkResult{ID: id, Status: status}
+		switch err := do(ctx, id); {
 		case errors.Is(err, ErrAlreadyResolved):
 			res.Status, res.Note = pagerduty.StatusResolved, "already resolved"
 		case err != nil:
@@ -634,13 +649,62 @@ func (s *Server) handleBulk(w http.ResponseWriter, r *http.Request) {
 		}
 		return res
 	})
+	replyBatch(s, w, "bulk "+action, results)
+}
+
+// statusAction is the PagerDuty call for "acknowledge" or "resolve" and the
+// status it leaves the incident in.
+func (s *Server) statusAction(action string) (func(context.Context, string) error, string) {
+	if action == "resolve" {
+		return s.Actions.Resolve, pagerduty.StatusResolved
+	}
+	return s.Actions.Acknowledge, pagerduty.StatusAcknowledged
+}
+
+// batchForm reads the form of an action on several incidents (repeated id).
+// Every such action checks the same things in the same order: the form, that
+// incidents can be changed at all, its own check (may be nil; "" = fine),
+// then the incidents. On a problem it replies with the error and returns false.
+func (s *Server) batchForm(w http.ResponseWriter, r *http.Request, check func(url.Values) string) (url.Values, bool) {
+	if err := r.ParseForm(); err != nil {
+		writeError(w, http.StatusBadRequest, "Bad request")
+		return nil, false
+	}
+	if s.Actions == nil {
+		writeError(w, http.StatusNotImplemented, "Changing incidents is not available")
+		return nil, false
+	}
+	msg := ""
+	if check != nil {
+		msg = check(r.PostForm)
+	}
+	if msg == "" {
+		msg = checkIDs(r.PostForm["id"])
+	}
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return nil, false
+	}
+	return r.PostForm, true
+}
+
+// batchResult is one incident's result of an action on several incidents.
+type batchResult interface{ failed() bool }
+
+func (r bulkResult) failed() bool     { return r.Error != "" }
+func (r snoozeResult) failed() bool   { return r.Error != "" }
+func (r reassignResult) failed() bool { return r.Error != "" }
+
+// replyBatch logs an action on several incidents with how many failed (and
+// attrs), and replies with the results, one per incident.
+func replyBatch[R batchResult](s *Server, w http.ResponseWriter, msg string, results []R, attrs ...any) {
 	failed := 0
 	for _, res := range results {
-		if res.Error != "" {
+		if res.failed() {
 			failed++
 		}
 	}
-	s.Log.Info("bulk "+action, "count", len(ids), "failed", failed)
+	s.Log.Info(msg, append([]any{"count", len(results), "failed", failed}, attrs...)...)
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }
 
@@ -686,6 +750,28 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+// writeError replies {"error": msg}, which the page shows as it is.
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// detached is ctx without its cancellation, limited to d: an answer from
+// PagerDuty the user stopped waiting for still lands in the cache.
+func detached(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), d)
+}
+
+// cmpFold compares names for sorting, ignoring case.
+func cmpFold(a, b string) int {
+	return strings.Compare(strings.ToLower(a), strings.ToLower(b))
+}
+
+// wantsJSON tells the page's own fetches (Accept: application/json) from a
+// plain form post, which gets a redirect instead.
+func wantsJSON(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Accept"), "application/json")
+}
+
 // safeBack only allows redirects to the board itself.
 func safeBack(v string) string {
 	if v == "/" || strings.HasPrefix(v, "/?") {
@@ -707,8 +793,7 @@ func (s *Server) handleIncident(w http.ResponseWriter, r *http.Request) {
 	d, err := s.Details.Get(ctx, id)
 	if err != nil {
 		status, title := http.StatusBadGateway, "Could not load incident from PagerDuty"
-		var apiErr *pagerduty.APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+		if pagerduty.StatusCode(err) == http.StatusNotFound {
 			status, title = http.StatusNotFound, "Incident not found"
 		}
 		s.Log.Error("load incident", "id", id, "err", err)

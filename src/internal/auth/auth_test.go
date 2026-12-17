@@ -195,7 +195,7 @@ func TestSessionChecks(t *testing.T) {
 
 func TestLoginRateLimit(t *testing.T) {
 	_, h := newTestApp(t, Options{LocalUser: "oncall", LocalPassword: "pw"})
-	for i := 0; i < loginAttempts; i++ {
+	for range loginAttempts {
 		do(h, loginForm("oncall", "nope", "/"))
 	}
 	rec := do(h, loginForm("oncall", "pw", "/"))
@@ -718,6 +718,14 @@ func TestKeyPageAccess(t *testing.T) {
 	}
 	if rec := do(h, keyForm(&http.Cookie{Name: "x", Value: "y"}, "k", "/")); rec.Code != http.StatusSeeOther {
 		t.Errorf("post signed out: %d", rec.Code)
+	}
+	// After sign-in the key page goes on to the whole page, every query
+	// parameter included.
+	rec = do(h, httptest.NewRequest("GET", "/pd-key?next="+url.QueryEscape("/?tab=high&page=2"), nil))
+	login, _ := url.Parse(rec.Header().Get("Location"))
+	keyPage, _ := url.Parse(login.Query().Get("next"))
+	if keyPage.Path != "/pd-key" || keyPage.Query().Get("next") != "/?tab=high&page=2" {
+		t.Errorf("signed out, page with a query: %q", rec.Header().Get("Location"))
 	}
 
 	// PagerDuty users have their own token and never see the page.

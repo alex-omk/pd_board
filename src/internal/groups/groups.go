@@ -42,7 +42,7 @@ func Compile(pattern string) (*regexp.Regexp, error) {
 		return nil, errors.New("pattern is empty")
 	}
 	var alts []string
-	for _, alt := range strings.Split(pattern, "|") {
+	for alt := range strings.SplitSeq(pattern, "|") {
 		alt = strings.TrimSpace(alt)
 		if alt == "" {
 			return nil, errors.New("pattern has an empty alternative around |")
@@ -75,7 +75,7 @@ func Suggest(title string) (pattern, name string) {
 
 	// Name: the words before the first wildcard or punctuation, up to 3.
 	var words []string
-	for _, w := range strings.Fields(pattern) {
+	for w := range strings.FieldsSeq(pattern) {
 		if strings.ContainsAny(w, "*:()[]{}<>|=/\\,;") || len(words) == 3 {
 			break
 		}
@@ -93,23 +93,17 @@ func Suggest(title string) (pattern, name string) {
 
 // Validate trims and checks a group's name and pattern.
 func Validate(name, pattern string) (string, string, error) {
-	name, pattern, _, err := validate(name, pattern)
-	return name, pattern, err
-}
-
-func validate(name, pattern string) (string, string, *regexp.Regexp, error) {
 	name, pattern = strings.TrimSpace(name), strings.TrimSpace(pattern)
 	if name == "" {
-		return "", "", nil, errors.New("group name is empty")
+		return "", "", errors.New("group name is empty")
 	}
 	if len([]rune(name)) > MaxNameLen {
-		return "", "", nil, fmt.Errorf("group name is longer than %d characters", MaxNameLen)
+		return "", "", fmt.Errorf("group name is longer than %d characters", MaxNameLen)
 	}
-	re, err := Compile(pattern)
-	if err != nil {
-		return "", "", nil, err
+	if _, err := Compile(pattern); err != nil {
+		return "", "", err
 	}
-	return name, pattern, re, nil
+	return name, pattern, nil
 }
 
 // NewID returns a random group ID.

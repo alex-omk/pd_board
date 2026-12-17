@@ -25,8 +25,13 @@ import (
 	"pdboard/internal/pagerduty"
 	"pdboard/internal/probes"
 	"pdboard/internal/profiles"
+	"pdboard/internal/redirector"
 	"pdboard/internal/workspace"
 )
+
+// version is shown at the bottom of the board. The image build sets it
+// (-ldflags "-X main.version=..." from git describe); "dev" otherwise.
+var version = "dev"
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
@@ -96,8 +101,10 @@ func run(log *slog.Logger) error {
 			u, _ := auth.UserFrom(r.Context())
 			return profileDB.For(u.Key(), u.Name)
 		},
-		Log:   log,
-		Alive: authn.HasPDToken,
+		Log:       log,
+		Alive:     authn.HasPDToken,
+		Redirects: redirects(cfg.Redirector),
+		Version:   version,
 	})
 	// Background work outlives the signal: it stops only after the HTTP
 	// server has drained (see the end of run).
@@ -153,7 +160,7 @@ func run(log *slog.Logger) error {
 		}
 	}()
 	go func() {
-		log.Info("pd_board listening", "port", cfg.BoardPort, "api", cfg.APIURL,
+		log.Info("pd_board listening", "version", version, "port", cfg.BoardPort, "api", cfg.APIURL,
 			"poll", cfg.PollInterval,
 			"login_local", cfg.LocalEnabled(), "login_oidc", cfg.OIDC != nil, "login_pagerduty", cfg.PDOAuth != nil)
 		errCh <- srv.ListenAndServe()
@@ -184,13 +191,13 @@ func run(log *slog.Logger) error {
 func checkPDKey(apiURL string) func(context.Context, string) error {
 	return func(ctx context.Context, key string) error {
 		err := pagerduty.NewClient(apiURL, key, nil).CheckAccess(ctx)
-		var apiErr *pagerduty.APIError
-		switch {
-		case err == nil:
+		if err == nil {
 			return nil
-		case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized:
+		}
+		switch pagerduty.StatusCode(err) {
+		case http.StatusUnauthorized:
 			return errors.New("PagerDuty rejected this key.")
-		case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden:
+		case http.StatusForbidden:
 			return errors.New("This key isn't allowed to read incidents.")
 		default:
 			return fmt.Errorf("Couldn't check the key with PagerDuty: %v", err)
@@ -250,4 +257,13 @@ func healthcheck() error {
 		return fmt.Errorf("livez: HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// redirects is the "Redirect alerts" card's pd-redirector; nil when it isn't
+// configured.
+func redirects(c *config.Redirector) *board.Redirects {
+	if c == nil {
+		return nil
+	}
+	return board.NewRedirects(redirector.New(c.URL, c.Token, nil))
 }

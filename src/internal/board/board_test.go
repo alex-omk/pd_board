@@ -554,7 +554,7 @@ func TestGroupEdit(t *testing.T) {
 	disk, _ := gs.Add("Disk", "Disk *")
 
 	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
-	if !strings.Contains(html, `class="tab-x group-edit" data-id="`+disk.ID+`" data-name="Disk" data-pattern="Disk *"`) {
+	if !strings.Contains(html, `class="tab-x group-edit" aria-haspopup="dialog" aria-expanded="false" data-id="`+disk.ID+`" data-name="Disk" data-pattern="Disk *"`) {
 		t.Error("group tab must have an edit button with its name and pattern")
 	}
 
@@ -631,7 +631,7 @@ func TestBulk(t *testing.T) {
 	srv.Actions = actions
 
 	_, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil))
-	for _, want := range []string{`class="bulk-bar" hidden`, `class="select-all"`, `class="row-select" aria-label="Select #1 DB down"`, `data-action="acknowledge"`, `data-action="resolve"`} {
+	for _, want := range []string{`class="bulk-bar" hidden`, `class="select-all" autocomplete="off"`, `class="row-select" autocomplete="off" aria-label="Select #1 DB down"`, `data-action="acknowledge"`, `data-action="resolve"`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("index missing %q", want)
 		}
@@ -976,14 +976,17 @@ func TestPageSizeSaved(t *testing.T) {
 }
 
 type fakeTeams struct {
-	all, mine []pagerduty.Team
-	meID      string
-	mineErr   error
+	all, mine   []pagerduty.Team
+	meID, email string
+	mineErr     error
 }
 
 func (f fakeTeams) ListTeams(context.Context) ([]pagerduty.Team, error) { return f.all, nil }
 func (f fakeTeams) Me(context.Context) (pagerduty.Me, error) {
-	return pagerduty.Me{ID: f.meID, Teams: f.mine}, f.mineErr
+	if f.mineErr != nil {
+		return pagerduty.Me{}, f.mineErr
+	}
+	return pagerduty.Me{ID: f.meID, Email: f.email, Teams: f.mine}, nil
 }
 
 func TestTeamFilter(t *testing.T) {
@@ -1044,5 +1047,18 @@ func TestStaticHandler(t *testing.T) {
 		if rec, _ := do(h, httptest.NewRequest(http.MethodGet, path, nil)); rec.Code != http.StatusOK {
 			t.Errorf("%s: status %d", path, rec.Code)
 		}
+	}
+}
+
+// The copyright year, the board's name (a link to its repo) and the version
+// (set at build time) are at the bottom of the board.
+func TestVersionFooter(t *testing.T) {
+	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
+	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil)); strings.Contains(html, `class="page-foot"`) {
+		t.Error("no version, no footer")
+	}
+	srv.Version = "v1.2.3-4-gabc1234"
+	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil)); !strings.Contains(html, `<footer class="page-foot">© 2026 <a href="https://github.com/alex-omk/pd_board" target="_blank" rel="noopener">PD Board</a> · v1.2.3-4-gabc1234</footer>`) {
+		t.Error("the page must show the year, the board's name linked to its repo and the version at the bottom")
 	}
 }

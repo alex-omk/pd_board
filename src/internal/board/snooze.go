@@ -30,23 +30,15 @@ type snoozeResult struct {
 // incident goes through the same checks as the other actions; results are
 // reported per incident.
 func (s *Server) handleSnooze(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request"})
+	form, ok := s.batchForm(w, r, nil)
+	if !ok {
 		return
 	}
-	ids := r.PostForm["id"]
-	if s.Actions == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Changing incidents is not available"})
-		return
-	}
-	if msg := checkIDs(ids); msg != "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
-		return
-	}
-	secs, err := strconv.Atoi(r.PostForm.Get("duration"))
+	ids := form["id"]
+	secs, err := strconv.Atoi(form.Get("duration"))
 	d := time.Duration(secs) * time.Second
 	if err != nil || d < time.Second || d > pagerduty.MaxSnooze {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Snooze for up to 7 days"})
+		writeError(w, http.StatusBadRequest, "Snooze for up to 7 days")
 		return
 	}
 
@@ -63,28 +55,30 @@ func (s *Server) handleSnooze(w http.ResponseWriter, r *http.Request) {
 			res.Error = err.Error()
 		default:
 			res.Status = inc.Status
-			if at := inc.TriggersAgainAt(); !at.IsZero() {
-				res.Until, res.UntilISO = untilLabel(at, loc, s.now()), at.Format(time.RFC3339)
-			}
+			res.Until, res.UntilISO = untilOf(inc, loc, s.now())
 		}
 		return res
 	})
 
-	failed := 0
-	for _, res := range results {
-		if res.Error != "" {
-			failed++
-		}
+	replyBatch(s, w, "snooze", results, "for", d)
+}
+
+// untilOf is when an incident is triggered again (its snooze or the
+// service's acknowledgement timeout runs out) as untilLabel and RFC 3339;
+// both "" if nothing will trigger it again.
+func untilOf(inc pagerduty.Incident, loc *time.Location, now time.Time) (label, iso string) {
+	at := inc.TriggersAgainAt()
+	if at.IsZero() {
+		return "", ""
 	}
-	s.Log.Info("snooze", "count", len(ids), "failed", failed, "for", d)
-	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+	return untilLabel(at, loc, now), at.Format(time.RFC3339)
 }
 
 // untilLabel is when an incident is triggered again: "15:30" today, else
 // "Nov 28 15:30" (a snooze is at most 7 days).
 func untilLabel(at time.Time, loc *time.Location, now time.Time) string {
 	at, now = at.In(loc), now.In(loc)
-	if at.Format(time.DateOnly) == now.Format(time.DateOnly) {
+	if sameDay(at, now) {
 		return at.Format("15:04")
 	}
 	return at.Format("Jan 2 15:04")

@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -68,17 +69,24 @@ func (f assigneeFilter) active() int {
 	return n
 }
 
-// keep reports whether the filter leaves the incident on the board.
-func (f assigneeFilter) keep(users map[string]bool, none bool, inc pagerduty.Incident) bool {
-	if len(inc.Assignments) == 0 {
-		return none
+// matcher reports whether the filter leaves an incident on the board (every
+// incident when nothing is ticked); the ticked people are worked out once.
+func (f assigneeFilter) matcher() func(pagerduty.Incident) bool {
+	if f.active() == 0 {
+		return func(pagerduty.Incident) bool { return true }
 	}
-	for _, a := range inc.Assignments {
-		if users[a.Assignee.ID] {
-			return true
+	users, none := f.users(), f.ticked(pickNone)
+	return func(inc pagerduty.Incident) bool {
+		if len(inc.Assignments) == 0 {
+			return none
 		}
+		for _, a := range inc.Assignments {
+			if users[a.Assignee.ID] {
+				return true
+			}
+		}
+		return false
 	}
-	return false
 }
 
 // apply keeps the incidents the filter allows (all when nothing is ticked).
@@ -86,10 +94,10 @@ func (f assigneeFilter) apply(list []pagerduty.Incident) []pagerduty.Incident {
 	if f.active() == 0 {
 		return list
 	}
-	users, none := f.users(), f.ticked(pickNone)
+	keep := f.matcher()
 	var out []pagerduty.Incident
 	for _, inc := range list {
-		if f.keep(users, none, inc) {
+		if keep(inc) {
 			out = append(out, inc)
 		}
 	}
@@ -138,7 +146,7 @@ func (f assigneeFilter) view(all []pagerduty.Incident, inTab func(pagerduty.Inci
 			}
 			o := people[id]
 			if o == nil {
-				o = &assigneeOption{ID: id, Name: cmpOr(a.Assignee.Summary, id), Selected: f.ticked(id)}
+				o = &assigneeOption{ID: id, Name: cmp.Or(a.Assignee.Summary, id), Selected: f.ticked(id)}
 				people[id] = o
 			}
 			if tab {
@@ -150,14 +158,12 @@ func (f assigneeFilter) view(all []pagerduty.Incident, inTab func(pagerduty.Inci
 		if p.ID == pickMe || p.ID == pickNone || p.ID == f.me || people[p.ID] != nil {
 			continue
 		}
-		people[p.ID] = &assigneeOption{ID: p.ID, Name: cmpOr(p.Name, p.ID), Selected: true}
+		people[p.ID] = &assigneeOption{ID: p.ID, Name: cmp.Or(p.Name, p.ID), Selected: true}
 	}
 	for _, o := range people {
 		v.People = append(v.People, *o)
 	}
-	slices.SortFunc(v.People, func(a, b assigneeOption) int {
-		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-	})
+	slices.SortFunc(v.People, func(a, b assigneeOption) int { return cmpFold(a.Name, b.Name) })
 	return v
 }
 
@@ -185,18 +191,18 @@ func validPickID(id string) bool {
 // user ID, "me" or "none") with a name for each; none = everyone.
 func (s *Server) handleAssignees(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request"})
+		writeError(w, http.StatusBadRequest, "Bad request")
 		return
 	}
 	ids, names := r.PostForm["id"], r.PostForm["name"]
 	if len(ids) > maxPicks {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Too many people"})
+		writeError(w, http.StatusBadRequest, "Too many people")
 		return
 	}
 	var picks []assigneePick
 	for i, id := range ids {
 		if !validPickID(id) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid user ID"})
+			writeError(w, http.StatusBadRequest, "Invalid user ID")
 			return
 		}
 		if slices.ContainsFunc(picks, func(p assigneePick) bool { return p.ID == id }) {
@@ -217,7 +223,7 @@ func (s *Server) handleAssignees(w http.ResponseWriter, r *http.Request) {
 		v = string(b)
 	}
 	if err := s.Settings(r).SetAssignees(v); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Couldn't save the filter: " + err.Error()})
+		writeError(w, http.StatusBadRequest, "Couldn't save the filter: "+err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"active": len(picks)})
