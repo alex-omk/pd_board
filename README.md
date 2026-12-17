@@ -382,7 +382,7 @@ settings are in one SQLite file, so use `replicas: 1`, `strategy: Recreate` and 
 ```yaml
 containers:
   - name: pdboard
-    image: ghcr.io/alex-omk/pd_board:1.2.3   # a release tag; there is no latest
+    image: ghcr.io/alex-omk/pd_board:v1.2.3   # a release tag; there is no latest
     ports:
       - { name: http, containerPort: 8080 }
       - { name: metrics, containerPort: 9090 }
@@ -426,7 +426,7 @@ by hand (Actions → CI → Run workflow):
 
 | Event | Image tags |
 |---|---|
-| tag `v1.2.3` on `main` | `1.2.3`, `1.2`, `sha-<short commit>` |
+| tag `v1.2.3` on `main` | `v1.2.3`, `v1.2`, `sha-<short commit>` |
 
 There is no `latest`: a deploy names the version it runs.
 
@@ -440,9 +440,8 @@ git push origin v1.2.3
 - **Clean up old images** (after a publish): [`dataaxiom/ghcr-cleanup-action`](https://github.com/marketplace/actions/ghcr-io-cleanup-action)
   keeps the 5 newest tagged images and deletes the older ones and untagged leftovers; an
   image's amd64 and arm64 parts and attestations go with it, so the images kept stay whole.
-  It starts with `dry-run: true` (it only logs what it would delete): check the first run's
-  log, then remove that line from the workflow. Deleting needs the repository to have the
-  **Admin** role on the package: Package settings → Manage Actions access.
+  Deleting needs the repository to have the **Admin** role on the package: Package
+  settings → Manage Actions access.
 
 A new package usually starts **private**. To pull it without logging in, open the package
 (repository page → Packages → pd_board → Package settings) and change its visibility to
@@ -450,5 +449,5 @@ public. Otherwise log in first with a personal access token that has `read:packa
 
 ```bash
 echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
-docker pull ghcr.io/alex-omk/pd_board:1.2.3
+docker pull ghcr.io/alex-omk/pd_board:v1.2.3
 ```
