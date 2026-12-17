@@ -71,12 +71,9 @@
 html { scrollbar-gutter: stable; }
 
 body {
-  /* The page's side and bottom padding: the version footer reaches past it
-     to the window's edges. */
-  --pad-x: 24px;
-  --pad-b: 32px;
+  --pad-b: 32px; /* the page footer reaches past it to the window's bottom */
   margin: 0;
-  padding: 0 var(--pad-x) var(--pad-b);
+  padding: 0 24px var(--pad-b);
   background: var(--bg);
   color: var(--text);
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -196,7 +193,7 @@ a { color: inherit; }
 
 
 @media (max-width: 720px) {
-  body { --pad-x: 12px; --pad-b: 24px; }
+  body { --pad-b: 24px; padding: 0 12px var(--pad-b); }
   .incidents thead { display: none; }
   .incidents, .incidents tbody, .incidents tr, .incidents td { display: block; width: 100%; }
   .incidents tr { border-bottom: 1px solid var(--border); padding: 8px 0; }
@@ -611,10 +608,10 @@ tr.row.leaving { opacity: 0; transition: opacity .2s; }
   font-size: 13px;
 }
 .bulk-bar[hidden] { display: none; }
-/* Keep the last rows, the version footer and toasts clear of the floating
-   bar: it sits in the footer's room under the version. */
+/* Keep the last rows, the page footer and toasts clear of the floating
+   bar: it sits in the footer's room under its text. */
 body.has-selection { --pad-b: 88px; }
-body.has-selection .version { padding-bottom: 76px; }
+body.has-selection .page-foot { padding-bottom: 76px; }
 body.has-selection .toast { bottom: 84px; }
 .bulk-count { font-weight: 600; margin-right: 4px; }
 .bulk-n { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -839,20 +836,23 @@ a.cal-arrow:hover { color: var(--text); background: var(--row-hover); }
    that doesn't take part in the sidebar's layout. */
 .side-oncall { display: contents; }
 
-/* The version footer: a bar of its own across the window, at the bottom of
-   the window on a short page and after everything on a long one. The board
-   fills the window at least (its blocks have no top margins, so nothing
-   collapsed in the normal flow). */
+/* The page footer: a line across the table and the sidebar, the copyright
+   year and the version centred under it. At the bottom of the window on a
+   short page and after everything on a long one: the board fills the window
+   at least (its blocks have no top margins, so nothing collapsed in the
+   normal flow). */
 body.board { display: flex; flex-direction: column; min-height: 100vh; }
 body.board > .layout { margin-bottom: 24px; }
-.version {
-  margin: auto calc(-1 * var(--pad-x)) calc(-1 * var(--pad-b));
-  padding: 9px var(--pad-x);
+.page-foot {
+  margin: auto 0 calc(-1 * var(--pad-b));
+  padding: 10px 0 14px;
   border-top: 1px solid var(--border);
-  background: var(--surface);
   color: var(--muted);
   font-size: 12px;
+  text-align: center;
 }
+.page-foot a { color: inherit; text-decoration: none; }
+.page-foot a:hover { color: var(--text); text-decoration: underline; }
 
 /* ---------- Redirect alerts (pd-redirector): card and modal ---------- */
 

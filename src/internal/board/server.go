@@ -306,7 +306,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		data.OnCallURL = "/oncall?" + oq.Encode()
 	}
 	data.Redirects = redirects
-	data.Version = s.Version
+	data.Version, data.Year = s.Version, s.now().Year()
 	data.ActionsEnabled = s.Actions != nil
 	data.ReassignEnabled = s.reassignEnabled()
 	if s.UserName != nil {

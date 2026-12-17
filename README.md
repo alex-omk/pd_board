@@ -268,7 +268,9 @@ docker compose up -d --build
 open http://localhost:8080
 ```
 
-**Version.** The board shows its version at the bottom (`pd_board v1.2.3`). It is built
+**Version.** The board shows the copyright year, its name (a link to the repository) and its
+version centred at the bottom, under a line across the table and the sidebar
+(`© 2026 PD Board · v1.2.3`). The version is built
 into the binary from `git describe --tags --always`: CI does that by itself (`v1.2.3` on a
 tag, `v1.2.3-4-gabc1234` after it, the short commit before the first tag). Compose takes
 it from `VERSION`, `dev` without it:

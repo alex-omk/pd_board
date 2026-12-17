@@ -1050,14 +1050,15 @@ func TestStaticHandler(t *testing.T) {
 	}
 }
 
-// The version (set at build time) is at the bottom of the board.
+// The copyright year, the board's name (a link to its repo) and the version
+// (set at build time) are at the bottom of the board.
 func TestVersionFooter(t *testing.T) {
 	srv, _ := newBoard(t, Snapshot{Incidents: sample(), UpdatedAt: now}, &fakeFetcher{})
-	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil)); strings.Contains(html, `class="version"`) {
+	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil)); strings.Contains(html, `class="page-foot"`) {
 		t.Error("no version, no footer")
 	}
 	srv.Version = "v1.2.3-4-gabc1234"
-	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil)); !strings.Contains(html, `<footer class="version">version v1.2.3-4-gabc1234</footer>`) {
-		t.Error("the page must show the version at the bottom")
+	if _, html := do(srv, httptest.NewRequest(http.MethodGet, "/", nil)); !strings.Contains(html, `<footer class="page-foot">© 2026 <a href="https://github.com/alex-omk/pd_board" target="_blank" rel="noopener">PD Board</a> · v1.2.3-4-gabc1234</footer>`) {
+		t.Error("the page must show the year, the board's name linked to its repo and the version at the bottom")
 	}
 }

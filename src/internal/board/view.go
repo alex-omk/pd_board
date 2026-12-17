@@ -252,6 +252,7 @@ type pageData struct {
 	TZAuto          bool   // the zone is the browser's (Auto), not one the user picked
 	User            string // signed-in user's name; empty hides the header block
 	Version         string // pd_board's version at the bottom of the page
+	Year            int    // the copyright year next to it
 	Theme           string // "light" or "dark" from the theme switch, "" = Auto
 
 	// Pagination of Items.
