@@ -453,7 +453,7 @@ func TestGroupTabs(t *testing.T) {
 	}
 	d = buildPage(snap, gl, q("all"), assigneeFilter{}, 30*time.Second, time.UTC, now)
 	c := tabCounts(d)
-	if c["all"] != 0 || c["high"] != 1 || c["g-"+disk.ID] != 1 || c["g-"+cloud.ID] != 2 || c["g-"+broad.ID] != 1 {
+	if c["all"] != 0 || c["acknowledged"] != 2 || c["high"] != 1 || c["low"] != 1 || c["g-"+disk.ID] != 1 || c["g-"+cloud.ID] != 2 || c["g-"+broad.ID] != 1 {
 		t.Errorf("counts %v", c)
 	}
 	// Red group counters for any high incident: "DB down" (open) in Anything D,
@@ -470,23 +470,109 @@ func TestGroupTabs(t *testing.T) {
 		t.Errorf("high tab: %s group=%q pattern=%q", got, d.Rows[0].Group, d.Rows[0].GroupPattern)
 	}
 
-	// Low counts every open low incident, grouped ones too ("Cert expiry" in
-	// Cloud), but lists only the ungrouped ones; acknowledged "Disk 80%" is in neither.
+	// Its group is shown instead, linking to the group's tab.
+	if r := d.Rows[0]; r.InGroup != "Anything D" || r.InGroupURL != "/?tab=g-"+broad.ID {
+		t.Errorf("high tab: in group %q, url %q", r.InGroup, r.InGroupURL)
+	}
+
+	// Low lists every open low incident, grouped ones too ("Cert expiry" in
+	// Cloud); acknowledged "Disk 80%" is not among them.
 	lows := Snapshot{Incidents: append(sample(), pagerduty.Incident{ID: "E", Title: "Queue lag", Status: pagerduty.StatusTriggered, Urgency: pagerduty.UrgencyLow, CreatedAt: now}), UpdatedAt: now}
 	d = buildPage(lows, gl, q("low"), assigneeFilter{}, 30*time.Second, time.UTC, now)
-	if c := tabCounts(d); c["low"] != 2 || titles(d) != "Queue lag" || d.Total != 1 {
+	if c := tabCounts(d); c["low"] != 2 || titles(d) != "Queue lag|Cert expiry" || d.Total != 2 {
 		t.Errorf("low tab: count %d, rows %q (total %d)", c["low"], titles(d), d.Total)
+	}
+	for _, r := range d.Rows { // Group is offered only for the one without a group
+		if ungrouped := r.Title == "Queue lag"; (r.GroupPattern != "") != ungrouped || (r.InGroup == "") != ungrouped {
+			t.Errorf("low tab: %s has group pattern %q, in group %q", r.Title, r.GroupPattern, r.InGroup)
+		}
+	}
+
+	// Acknowledged lists grouped incidents too.
+	d = buildPage(snap, gl, q("acknowledged"), assigneeFilter{}, 30*time.Second, time.UTC, now)
+	if got := titles(d); got != "Disk 80%|API 5xx" || d.Rows[0].Group != "g-"+disk.ID || d.Rows[1].Group != "g-"+cloud.ID {
+		t.Errorf("acknowledged tab: %s", got)
 	}
 
 	d = buildPage(snap, gl, q("g-"+cloud.ID), assigneeFilter{}, 30*time.Second, time.UTC, now)
-	if got := titles(d); got != "Cert expiry|API 5xx" || d.ShowGroup || d.Rows[0].Group != "g-"+cloud.ID {
-		t.Errorf("cloud tab: %s showGroup=%v group=%s", got, d.ShowGroup, d.Rows[0].Group)
+	if got := titles(d); got != "Cert expiry|API 5xx" || d.ShowGroup || d.Rows[0].Group != "g-"+cloud.ID || d.Rows[0].InGroup != "" {
+		t.Errorf("cloud tab: %s showGroup=%v group=%s in group %q", got, d.ShowGroup, d.Rows[0].Group, d.Rows[0].InGroup)
 	}
 
 	// Without groups the regular tab offers the Group button with a suggestion.
 	d = buildPage(snap, nil, q("all"), assigneeFilter{}, 30*time.Second, time.UTC, now)
 	if !d.ShowGroup || d.Rows[3].GroupPattern != "API *" {
 		t.Errorf("regular tab must offer Group with a suggestion: %+v", d.Rows[3])
+	}
+}
+
+// Every tab's counter is the number of incidents the tab lists.
+func TestTabCountIsItsList(t *testing.T) {
+	gs := newTestSettings()
+	gs.Add("Disk", "disk *")
+	gs.Add("Cloud", "*5xx*|*cert*")
+	snap := Snapshot{Incidents: append(sample(), pagerduty.Incident{ID: "E", Title: "Queue lag", Status: pagerduty.StatusTriggered, Urgency: pagerduty.UrgencyLow, CreatedAt: now}), UpdatedAt: now}
+	for _, mode := range []string{modeTabs, modeRows} {
+		page := func(tab string) pageData {
+			return buildPage(snap, gs.list(), url.Values{"tab": {tab}, "groups": {mode}}, assigneeFilter{}, 30*time.Second, time.UTC, now)
+		}
+		for _, tv := range page("all").Tabs {
+			if n := len(page(tv.Key).Rows); n != tv.Count {
+				t.Errorf("%s mode, %s: counter %d, %d rows", mode, tv.Label, tv.Count, n)
+			}
+		}
+	}
+}
+
+// The first tab is "All" while it lists every incident, "Ungrouped" while
+// groups have tabs of their own.
+func TestFirstTabLabel(t *testing.T) {
+	gs := newTestSettings()
+	gs.Add("Disk", "disk *")
+	snap := Snapshot{Incidents: sample(), UpdatedAt: now}
+	for _, c := range []struct {
+		name, mode, want string
+		gl               []groups.Group
+	}{
+		{"no groups", modeTabs, "All", nil},
+		{"Tabs mode", modeTabs, "Ungrouped", gs.list()},
+		{"Rows mode", modeRows, "All", gs.list()},
+	} {
+		d := buildPage(snap, c.gl, url.Values{"groups": {c.mode}}, assigneeFilter{}, 30*time.Second, time.UTC, now)
+		if d.Tabs[0].Key != "all" || d.Tabs[0].Label != c.want || d.ActiveLabel != c.want {
+			t.Errorf("%s: tab %q, title %q, want %q", c.name, d.Tabs[0].Label, d.ActiveLabel, c.want)
+		}
+	}
+}
+
+// The header shows how many incidents are open in all tabs together only
+// while no tab lists them all; it follows the "Assigned to" filter like the
+// tab counters.
+func TestOpenTotal(t *testing.T) {
+	gs := newTestSettings()
+	gs.Add("Disk", "disk *")
+	snap := Snapshot{Incidents: sample(), UpdatedAt: now}
+	unassigned := assigneeFilter{picks: []assigneePick{{ID: pickNone}}} // "API 5xx" only
+	for _, c := range []struct {
+		name, mode string
+		snap       Snapshot
+		gl         []groups.Group
+		af         assigneeFilter
+		show       bool
+		want       int
+	}{
+		{"no groups", modeTabs, snap, nil, assigneeFilter{}, false, len(snap.Incidents)},
+		{"Tabs mode", modeTabs, snap, gs.list(), assigneeFilter{}, true, len(snap.Incidents)},
+		{"Rows mode", modeRows, snap, gs.list(), assigneeFilter{}, false, len(snap.Incidents)},
+		{"filter", modeTabs, snap, gs.list(), unassigned, true, 1},
+		{"loading", modeTabs, Snapshot{}, gs.list(), assigneeFilter{}, false, 0},
+	} {
+		for _, tab := range []string{"all", "high"} { // the same on every tab
+			d := buildPage(c.snap, c.gl, url.Values{"groups": {c.mode}, "tab": {tab}}, c.af, 30*time.Second, time.UTC, now)
+			if d.ShowOpen != c.show || d.Open != c.want {
+				t.Errorf("%s, %s: shown %v, %d open; want %v, %d", c.name, tab, d.ShowOpen, d.Open, c.show, c.want)
+			}
+		}
 	}
 }
 
@@ -524,7 +610,12 @@ func TestGroupEndpoints(t *testing.T) {
 		}
 	}
 	if strings.Contains(html, "Disk 80%") {
-		t.Error("grouped incident must leave the All tab")
+		t.Error("grouped incident must leave the first (Ungrouped) tab")
+	}
+	// Acknowledged lists it with its group's name in place of the Group button.
+	_, html = do(srv, httptest.NewRequest(http.MethodGet, "/?tab=acknowledged", nil))
+	if want := `<a class="act act-ingroup" href="/?tab=g-` + id + `" title="Open group Disk">`; !strings.Contains(html, "Disk 80%") || !strings.Contains(html, want) {
+		t.Errorf("acknowledged tab must list the grouped incident with its group: missing %q", want)
 	}
 
 	r = postForm("/groups", url.Values{"name": {"x"}, "pattern": {"*"}})
@@ -713,7 +804,7 @@ func TestRowsMode(t *testing.T) {
 	}
 	g := d.Items[0].Group
 	if g.ID != dbs.ID || g.Name != "Databases" || len(g.Members) != 2 || g.Urgency != "high" || g.AckN != 1 || !g.HasHigh ||
-		g.Latest != "latest 5m ago" || g.Assigned != "alice" || g.Members[0].Parent != dbs.ID || g.Members[0].GroupPattern != "" {
+		g.Latest != "latest 5m ago" || g.Assigned != "alice" || g.Members[0].Parent != dbs.ID || g.Members[0].GroupPattern != "" || g.Members[0].InGroup != "" {
 		t.Errorf("group row: %+v", g)
 	}
 	if d.Items[1].Row.GroupPattern == "" {

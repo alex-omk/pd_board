@@ -29,6 +29,7 @@
     </template>
   </span>
   {{end}}
+  {{if .ShowOpen}}<span class="open-total" title="Open incidents in all tabs"><span class="open-n">{{.Open}}</span> <span class="muted">open</span></span>{{end}}
   </div>
   <div class="top-status">
     <span class="updated">{{if .UpdatedAt}}Updated {{.UpdatedAt}} {{end}}<span class="tz-wrap"><button type="button" class="tz-btn" aria-haspopup="dialog" aria-expanded="false" title="Time zone{{if .TZAuto}}: Auto (browser){{end}}">{{template "icon-world"}}{{.TimeZone}}{{template "icon-chevron-down"}}</button></span></span>
@@ -238,6 +239,8 @@
             {{end}}
             {{if .GroupPattern}}
             <button type="button" class="act act-group group-btn" aria-haspopup="dialog" aria-expanded="false" data-pattern="{{.GroupPattern}}" data-name="{{.GroupName}}" title="Group incidents with a similar title">{{template "icon-group"}}Group</button>
+            {{else if .InGroup}}
+            <a class="act act-ingroup" href="{{.InGroupURL}}" title="Open group {{.InGroup}}">{{template "icon-group"}}<span class="act-label">{{.InGroup}}</span></a>
             {{end}}
           </div>
         </td>

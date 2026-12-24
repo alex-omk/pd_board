@@ -25,9 +25,6 @@ type tabDef struct {
 	def        *groups.Group
 	// grouped: the tab also lists matching incidents of every group.
 	grouped bool
-	// countsGrouped: the counter also counts matching incidents of every
-	// group, but the tab lists only ungrouped ones.
-	countsGrouped bool
 }
 
 func anyIncident(pagerduty.Incident) bool { return true }
@@ -37,22 +34,31 @@ func acked(i pagerduty.Incident) bool { return i.Status == pagerduty.StatusAckno
 // openHigh: high urgency and nobody has acknowledged it yet.
 func openHigh(i pagerduty.Incident) bool { return i.Urgency == pagerduty.UrgencyHigh && !acked(i) }
 
-// regularTabs come first; the first one is the default tab. High and Low list
-// only incidents nobody has acknowledged yet; acknowledged ones are in
-// Acknowledged (and All) only. High also lists grouped incidents, so none is
-// missed behind a group tab; Low counts grouped ones but lists only the rest.
+// openLow: low urgency and nobody has acknowledged it yet.
+func openLow(i pagerduty.Incident) bool { return i.Urgency == pagerduty.UrgencyLow && !acked(i) }
+
+// regularTabs come first; the first one is the default tab. It lists only
+// incidents that are in no group; the others list grouped ones too. High and
+// Low hold what nobody has acknowledged yet, Acknowledged the rest.
 var regularTabs = []tabDef{
 	{key: "all", label: "All", pred: anyIncident},
-	{key: "acknowledged", label: "Acknowledged", pred: acked},
+	{key: "acknowledged", label: "Acknowledged", pred: acked, grouped: true},
 	{key: "high", label: "High", pred: openHigh, grouped: true},
-	{key: "low", label: "Low", pred: func(i pagerduty.Incident) bool { return i.Urgency == pagerduty.UrgencyLow && !acked(i) }, countsGrouped: true},
+	{key: "low", label: "Low", pred: openLow, grouped: true},
 }
+
+// ungroupedLabel is the first tab's name while groups have tabs of their own:
+// it doesn't list their incidents then, so "All" would be wrong.
+const ungroupedLabel = "Ungrouped"
 
 func groupTabKey(id string) string { return "g-" + id }
 
 // boardTabs returns the regular tabs followed by one tab per group.
 func boardTabs(gl []groups.Group) []tabDef {
 	out := slices.Clone(regularTabs)
+	if len(gl) > 0 {
+		out[0].label = ungroupedLabel
+	}
 	for i := range gl {
 		g := &gl[i]
 		out = append(out, tabDef{key: groupTabKey(g.ID), label: g.Name, group: groupTabKey(g.ID), pred: anyIncident, def: g})
@@ -190,6 +196,9 @@ type rowView struct {
 	Parent string
 	// Suggested pattern and name for the Group button; empty = no button.
 	GroupPattern, GroupName string
+	// The group the incident is in, shown in place of the Group button on the
+	// regular tabs, and its tab's URL; empty = not shown.
+	InGroup, InGroupURL string
 }
 
 // groupRowView is a collapsible row standing for a group's incidents in
@@ -233,6 +242,8 @@ type pageData struct {
 	Tabs            []tabView
 	ActiveTab       string
 	ActiveLabel     string
+	ShowOpen        bool   // "N open" in the header: no tab lists every incident
+	Open            int    // open incidents in all tabs together
 	Self            string // current page URL, used to come back after a form post
 	Headers         []headerView
 	ShowGroup       bool // Group button (regular tabs only)
@@ -356,6 +367,9 @@ func buildPage(snap Snapshot, gl []groups.Group, q url.Values, af assigneeFilter
 	incidents := af.apply(snap.Incidents)
 
 	d.Tabs = p.tabs(all, incidents)
+	// While the first tab is All, its counter is this number already.
+	d.ShowOpen = len(tabGroups) > 0 && !d.Loading
+	d.Open = len(incidents)
 	d.Headers = p.headers()
 	var rows []pagerduty.Incident
 	for _, inc := range incidents {
@@ -392,9 +406,8 @@ type pageScope struct {
 
 func (p pageScope) url(tab, sort, dir string) string { return pageURL(tab, sort, dir, p.mode) }
 
-// tabOf is the tab an incident lives in: in Tabs mode a group's incidents
-// live in its tab (and open high ones in High too); in Rows mode they stay
-// in the regular tabs (and their counters).
+// tabOf is the group tab an incident lives in, groupRegular if none. In Rows
+// mode groups have no tabs, so every incident is on the regular ones.
 func (p pageScope) tabOf(inc pagerduty.Incident) string {
 	if p.mode == modeRows {
 		return groupRegular
@@ -402,15 +415,9 @@ func (p pageScope) tabOf(inc pagerduty.Incident) string {
 	return p.group[inc.ID]
 }
 
-// in tells whether tab t lists the incident.
+// in tells whether tab t lists, and counts, the incident.
 func (p pageScope) in(t tabDef, inc pagerduty.Incident) bool {
 	return (t.grouped || p.tabOf(inc) == t.group) && t.pred(inc)
-}
-
-// counts tells whether tab t's counter counts the incident (Low counts
-// grouped low incidents it doesn't list).
-func (p pageScope) counts(t tabDef, inc pagerduty.Incident) bool {
-	return p.in(t, inc) || t.countsGrouped && t.pred(inc)
 }
 
 // tabs is the tab bar with each tab's counters.
@@ -422,7 +429,7 @@ func (p pageScope) tabs(all []tabDef, incidents []pagerduty.Incident) []tabView 
 			tv.GroupID, tv.Pattern = t.def.ID, t.def.Pattern
 		}
 		for _, inc := range incidents {
-			if p.counts(t, inc) {
+			if p.in(t, inc) {
 				tv.Count++
 				if t.def != nil && inc.Urgency == pagerduty.UrgencyHigh {
 					tv.HighN++
@@ -492,8 +499,12 @@ func (p pageScope) items(rows []pagerduty.Incident, gl []groups.Group, showGroup
 			gv.Members = append(gv.Members, r)
 			continue
 		}
-		if showGroup && r.Group == groupRegular { // High also lists grouped ones
+		switch {
+		case !showGroup: // the open tab is the group's own
+		case r.Group == groupRegular:
 			r.GroupPattern, r.GroupName = groups.Suggest(r.Title)
+		case g != nil:
+			r.InGroup, r.InGroupURL = g.Name, p.url(r.Group, p.sortKey, p.dir)
 		}
 		out = append(out, itemView{Row: &r})
 	}

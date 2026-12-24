@@ -20,9 +20,12 @@ account-level API key has no "my teams", so it starts with all teams. Needs `tea
 for PagerDuty OAuth sign-ins.
 
 Tabs: **All** (open incidents) · **Acknowledged** · **High** · **Low**, then one tab per group.
-High and Low list only incidents nobody has acknowledged yet; once acknowledged, an
-incident is under Acknowledged (and All) only. Acknowledging from High/Low fades the row
-out of that tab and moves it to the Acknowledged counter.
+Once there are groups, in Tabs mode All is called **Ungrouped** and lists only incidents
+that are in no group; the other three list grouped incidents too (see Groups: Tabs | Rows).
+No tab lists every incident then, so the header shows how many there are: **51 open**.
+High and Low list only incidents nobody has acknowledged yet. Acknowledging from High/Low
+fades the row out of that tab and moves it to Acknowledged. A tab's counter is always the
+number of incidents it lists.
 Columns: Urgency, Title, Created, Assigned to. Urgency, Created and Assigned to are
 sortable (click the header; `?sort=urgency|created|assignee&dir=asc|desc`, kept across
 tabs and auto-refresh). Default: newest first.
@@ -32,7 +35,7 @@ table to incidents assigned to the ticked people: **Me** (the credential's Pager
 not shown for an account-level API key), **Unassigned**, and everyone assigned to the
 shown teams' incidents (searchable), each with their number of incidents in the open tab.
 Like the team list, every tick applies at once and the list stays open; **Clear** shows
-everyone again. Tab counters, the table and pages follow the filter; the funnel shows how
+everyone again. Tab counters, "N open", the table and pages follow the filter; the funnel shows how
 many entries are ticked. The choice is saved in the user's profile.
 
 The **Refresh** button in the header fetches from PagerDuty immediately (clicks within
@@ -83,8 +86,9 @@ Under each title there are row actions:
   suggested from the incident (words with digits become `*`, e.g.
   `Disk usage *% on logs-node-*`) and a group name; it shows how many open incidents
   match while you edit. **Create group** adds a tab that collects every matching
-  incident, now and in the future; they leave the lists of All/Acknowledged/Low (open
-  high ones stay in High too; open low ones still count in Low). **✎** on the
+  incident, now and in the future; they leave Ungrouped but stay in
+  Acknowledged/High/Low, where the group's name (a link to its tab) takes the place of
+  the Group button. **✎** on the
   tab edits the group's pattern and name (same form, **Save**); **×** deletes the group.
 
 **Groups are personal.** Every user has their own groups, their own Tabs | Rows
@@ -97,10 +101,9 @@ PagerDuty keys or tokens.
 
 **Groups: Tabs | Rows** (switch above the table, saved in the user's profile and kept
 in the URL as `?groups=rows`):
-- **Tabs** — each group is its own tab (✎ edit, × delete); its incidents leave the
-  regular tabs, except that open (not acknowledged) high ones are also listed and
-  counted in High, and open low ones are counted in Low (Low lists only ungrouped
-  ones, so its counter can be higher than its list). A group tab's counter is red while the group has a high
+- **Tabs** — each group is its own tab (✎ edit, × delete). The first tab is called
+  **Ungrouped** and lists only incidents that are in no group; Acknowledged, High and Low
+  list grouped and ungrouped ones alike. A group tab's counter is red while the group has a high
   incident, acknowledged or not. A group with no incidents has no tab until an
   incident lands in it again; the open tab stays even when it empties.
 - **Rows** — no group tabs. Incidents stay in All/Acknowledged/High/Low (and their
