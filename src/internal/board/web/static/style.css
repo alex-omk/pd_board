@@ -27,30 +27,30 @@
   --ok-fg: light-dark(#12703f, #5fd39b);
   --err-bg: light-dark(#fde8e8, #4a1916);
   --err-fg: light-dark(#b42318, #ff8a80);
-  /* Buttons: tinted by action in the light theme; outlined in the dark one,
-     where only the icon carries colour. */
+  /* Buttons: tinted by action in the light theme; in the dark one the frame
+     and the icon carry the action's colour. */
   --btn-n-bg: light-dark(#eef0f3, transparent);
   --btn-n-border: light-dark(#d6dae0, #3a424d);
   --btn-n-fg: light-dark(#374151, #e6e9ed);
   --btn-n-icon: light-dark(#4b5563, #8b949e);
   --btn-n-hover: light-dark(#e3e6ea, #171b21);
   --btn-ack-bg: light-dark(#fff1dc, transparent);
-  --btn-ack-border: light-dark(#f1cf9a, #3a424d);
+  --btn-ack-border: light-dark(#f1cf9a, color-mix(in srgb, #ffc46b 45%, transparent));
   --btn-ack-fg: light-dark(#7a4300, #e6e9ed);
   --btn-ack-icon: light-dark(#7a4300, #ffc46b);
   --btn-ack-hover: light-dark(#ffe6c2, #171b21);
   --btn-res-bg: light-dark(#e1f4e8, transparent);
-  --btn-res-border: light-dark(#a9dcbc, #3a424d);
+  --btn-res-border: light-dark(#a9dcbc, color-mix(in srgb, #5fd39b 45%, transparent));
   --btn-res-fg: light-dark(#0f6b3b, #e6e9ed);
   --btn-res-icon: light-dark(#0f6b3b, #5fd39b);
   --btn-res-hover: light-dark(#cdebd8, #171b21);
   --btn-re-bg: light-dark(#e8f0fc, transparent);
-  --btn-re-border: light-dark(#b9cff2, #3a424d);
+  --btn-re-border: light-dark(#b9cff2, color-mix(in srgb, #7fadff 45%, transparent));
   --btn-re-fg: light-dark(#1f5fbf, #e6e9ed);
   --btn-re-icon: light-dark(#1f5fbf, #7fadff);
   --btn-re-hover: light-dark(#d9e6fa, #171b21);
   --btn-sz-bg: light-dark(#f1ecfd, transparent);
-  --btn-sz-border: light-dark(#d4c6f5, #3a424d);
+  --btn-sz-border: light-dark(#d4c6f5, color-mix(in srgb, #b69cff 45%, transparent));
   --btn-sz-fg: light-dark(#5b3cc4, #e6e9ed);
   --btn-sz-icon: light-dark(#5b3cc4, #b69cff);
   --btn-sz-hover: light-dark(#e7dffb, #171b21);
@@ -410,8 +410,8 @@ code {
 }
 .row-actions form { display: contents; }
 
-/* Row actions: tinted by action in the light theme, outlined with a
-   coloured icon in the dark one (see the --btn-* variables). */
+/* Row actions: tinted by action in the light theme, with a coloured frame
+   and icon in the dark one (see the --btn-* variables). */
 .act, .acked {
   display: inline-flex;
   align-items: center;
@@ -443,10 +443,13 @@ code {
 .act-reassign.open { border-color: var(--link); }
 .act-snooze { --b-bg: var(--btn-sz-bg); --b-bd: var(--btn-sz-border); --b-fg: var(--btn-sz-fg); --b-ic: var(--btn-sz-icon); --b-hv: var(--btn-sz-hover); }
 .act-snooze.open { border-color: var(--btn-sz-icon); }
+/* The incident's group, a link to its tab, in place of the Group button. */
+.act-ingroup { --b-bg: transparent; --b-bd: var(--link); --b-fg: var(--link); --b-ic: var(--link); --b-hv: var(--btn-re-hover); max-width: 200px; text-decoration: none; }
+.act-ingroup .act-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .act[hidden] { display: none; }
 .snooze-btn .act-label + .icon { width: 12px; height: 12px; margin-left: -2px; }
 .until { color: var(--btn-sz-icon); }
-.act:hover { border-color: light-dark(var(--b-bd), #8b949e); background: var(--b-hv); }
+.act:hover { border-color: light-dark(var(--b-bd), var(--b-ic)); background: var(--b-hv); }
 .act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .act-primary {
   border-color: var(--btn-bg);
@@ -901,9 +904,11 @@ body.board > .layout { margin-bottom: 24px; }
 .dot.c0 { background: var(--c0-fg); } .dot.c1 { background: var(--c1-fg); } .dot.c2 { background: var(--c2-fg); }
 .dot.c3 { background: var(--c3-fg); } .dot.c4 { background: var(--c4-fg); } .dot.c5 { background: var(--c5-fg); }
 
-/* ---------- Team picker next to the title ---------- */
+/* ---------- Team picker and "N open" next to the title ---------- */
 
 .top-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.open-total { white-space: nowrap; }
+.open-n { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .team-wrap { position: relative; display: inline-block; }
 .team-btn {
   display: inline-flex;

@@ -497,7 +497,7 @@ func groupTarget(backURL, id string) string {
 }
 
 // handleGroupDelete removes a group; its incidents return to the regular
-// tabs. If the deleted group's tab was open, the browser goes to All.
+// tabs. If the deleted group's tab was open, the browser goes to the first one.
 func (s *Server) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !groups.ValidID(id) {

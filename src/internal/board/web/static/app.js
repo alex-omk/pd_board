@@ -150,23 +150,15 @@
     return span;
   };
 
-  const openHigh = (tr) => tr.dataset.urgency === "high" && tr.dataset.status !== "acknowledged";
-
-  // Tabs that count this row (same rules as the server): High and Low only
-  // hold incidents nobody has acknowledged yet; High also lists grouped ones,
-  // Low counts them (but lists them only in their group's tab).
+  // Tabs that list and count this row (same rules as the server): its group's
+  // tab, or "all" (Ungrouped) if it has none; then, grouped or not,
+  // Acknowledged, or High/Low while nobody has acknowledged it.
   function rowTabs(tr) {
-    const g = tr.dataset.group;
-    if (g) {
-      const keys = [g];
-      if (tr.dataset.urgency === "high") keys.push(g + "!high");
-      if (openHigh(tr)) keys.push("high");
-      if (tr.dataset.urgency === "low" && tr.dataset.status !== "acknowledged") keys.push("low");
-      return keys;
-    }
-    const keys = ["all"];
-    if (tr.dataset.status === "acknowledged") keys.push("acknowledged");
-    else if (tr.dataset.urgency === "high" || tr.dataset.urgency === "low") keys.push(tr.dataset.urgency);
+    const { group, urgency, status } = tr.dataset;
+    const keys = [group || "all"];
+    if (group && urgency === "high") keys.push(group + "!high");
+    if (status === "acknowledged") keys.push("acknowledged");
+    else if (urgency === "high" || urgency === "low") keys.push(urgency);
     return keys;
   }
 
@@ -266,10 +258,12 @@
   }
 
   // A resolved incident leaves the board (it shows open incidents only): the
-  // row fades out in place and the tab counters go down.
+  // row fades out in place; the tab counters and "N open" go down.
   function removeResolved(tr) {
     if (!tr || tr.classList.contains("leaving")) return;
     rowTabs(tr).forEach((k) => bumpCount(k, -1));
+    const open = document.querySelector(".open-n");
+    if (open) open.textContent = Math.max(0, (parseInt(open.textContent, 10) || 0) - 1);
     leaveView(tr);
   }
 
