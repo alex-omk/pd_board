@@ -198,22 +198,26 @@ func forTeams(snap Snapshot, ids []string) Snapshot {
 	out := snap
 	out.Incidents = nil
 	for _, inc := range snap.Incidents {
-		for _, t := range inc.Teams {
-			if slices.Contains(ids, t.ID) {
-				out.Incidents = append(out.Incidents, inc)
-				break
-			}
+		if inTeams(inc, ids) {
+			out.Incidents = append(out.Incidents, inc)
 		}
 	}
 	return out
+}
+
+// inTeams tells whether an incident is one of the teams' (any when ids is nil).
+func inTeams(inc pagerduty.Incident, ids []string) bool {
+	return ids == nil || slices.ContainsFunc(inc.Teams, func(t pagerduty.Reference) bool { return slices.Contains(ids, t.ID) })
 }
 
 // handleTeams saves the team choice: teams=all|mine|T1,T2.
 func (s *Server) handleTeams(w http.ResponseWriter, r *http.Request) {
 	v := strings.TrimSpace(r.FormValue("teams"))
 	if err := s.Settings(r).SetTeams(v); err != nil {
+		s.Log.WarnContext(r.Context(), "change teams", "err", err)
 		writeError(w, http.StatusBadRequest, "Couldn't save teams: "+err.Error())
 		return
 	}
+	s.Log.InfoContext(r.Context(), "teams changed", "teams", cmp.Or(v, "mine"))
 	writeJSON(w, http.StatusOK, map[string]string{"teams": v})
 }

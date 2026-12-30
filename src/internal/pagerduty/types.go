@@ -77,6 +77,17 @@ type Incident struct {
 	PendingActions     []PendingAction   `json:"pending_actions"`
 }
 
+// ResolvedTime is when a resolved incident was resolved; zero while it's open.
+func (i Incident) ResolvedTime() time.Time {
+	switch {
+	case i.Status != StatusResolved:
+		return time.Time{}
+	case i.ResolvedAt != nil:
+		return *i.ResolvedAt
+	}
+	return i.LastStatusChangeAt // resolving is the last change there is
+}
+
 // PendingAction is what PagerDuty will do to an incident by itself, and when.
 type PendingAction struct {
 	Type string    `json:"type"` // PendingUnacknowledge, "escalate", "resolve", "urgency_change"

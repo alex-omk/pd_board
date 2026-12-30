@@ -262,8 +262,8 @@
   function removeResolved(tr) {
     if (!tr || tr.classList.contains("leaving")) return;
     rowTabs(tr).forEach((k) => bumpCount(k, -1));
-    const open = document.querySelector(".open-n");
-    if (open) open.textContent = Math.max(0, (parseInt(open.textContent, 10) || 0) - 1);
+    const total = document.querySelector(".board-n");
+    if (total) total.textContent = Math.max(0, (parseInt(total.textContent, 10) || 0) - 1);
     leaveView(tr);
   }
 
@@ -320,7 +320,7 @@
     const id = btn.dataset.id;
     const label = btn.querySelector(".act-label");
     const errBox = body.querySelector(".inc-act-error");
-    const tr = document.querySelector('tr.row[data-incident="' + CSS.escape(id) + '"]');
+    const tr = rowOf(id);
     btn.disabled = true;
     label.textContent = resolving ? "Resolving…" : "Acknowledging…";
     if (errBox) errBox.hidden = true;
@@ -649,7 +649,11 @@
   let reOwner = null; // the button that opened it
   let reBelow = null; // opens under the button (else above), chosen on open
   let reOptions = null;
-  const rowOf = (id) => document.querySelector('tr.row[data-incident="' + CSS.escape(id) + '"]');
+  // An incident's row, for actions to change. On the Resolved side there is
+  // none: an incident opened again since then can be acted on in the modal,
+  // but its row there is history.
+  const rowOf = (id) =>
+    document.body.dataset.view === "resolved" ? null : document.querySelector('tr.row[data-incident="' + CSS.escape(id) + '"]');
   const assigneesOf = (el) => (el?.dataset.assignees || "").split(" ").filter(Boolean);
 
   function loadReassignOptions() {
@@ -1770,10 +1774,21 @@
     });
   }
 
-  setTimeout(() => {
+  const refreshNow = () => {
     refreshDue = true;
     reloadIfDue();
-  }, refreshMs);
+  };
+  setTimeout(refreshNow, refreshMs);
+
+  // PagerDuty is still loading the resolved incidents: load the page again as
+  // soon as they are here. After an error the auto-refresh does it.
+  const readyURL = document.body.dataset.ready;
+  if (readyURL) {
+    (async () => {
+      while (!(await getJSON(readyURL)).ready); // the server holds the answer back
+      refreshNow();
+    })().catch(() => {});
+  }
 
   const m = location.hash.match(/^#incident=([A-Za-z0-9]+)$/);
   if (m) openIncident(m[1]);

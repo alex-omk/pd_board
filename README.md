@@ -8,6 +8,7 @@ A web board for PagerDuty: all of your teams' open alerts on one page.
 
 - **Actions**: Acknowledge, Resolve, Reassign and Snooze, for one alert or several at once.
 - **Details**: click a row to see the incident's alerts, notes and timeline.
+- **History**: the Open | Resolved switch shows alerts resolved in the last 24 hours, 7 or 30 days.
 - **Groups**: similar alerts are collected in their own tab or in one table row.
 - **Filters**: by team and by assignee.
 - **On call**: who is on call now, who is next, and a month calendar.

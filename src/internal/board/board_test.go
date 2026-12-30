@@ -569,8 +569,8 @@ func TestOpenTotal(t *testing.T) {
 	} {
 		for _, tab := range []string{"all", "high"} { // the same on every tab
 			d := buildPage(c.snap, c.gl, url.Values{"groups": {c.mode}, "tab": {tab}}, c.af, 30*time.Second, time.UTC, now)
-			if d.ShowOpen != c.show || d.Open != c.want {
-				t.Errorf("%s, %s: shown %v, %d open; want %v, %d", c.name, tab, d.ShowOpen, d.Open, c.show, c.want)
+			if d.ShowInAll != c.show || d.InAll != c.want {
+				t.Errorf("%s, %s: shown %v, %d open; want %v, %d", c.name, tab, d.ShowInAll, d.InAll, c.show, c.want)
 			}
 		}
 	}

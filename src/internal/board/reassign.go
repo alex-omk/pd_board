@@ -284,5 +284,5 @@ func (s *Server) handleReassign(w http.ResponseWriter, r *http.Request) {
 		return res
 	})
 
-	replyBatch(s, w, "reassign", results, "users", to.UserIDs, "policy", to.PolicyID)
+	replyBatch(s, w, r, "reassign", results, "users", to.UserIDs, "policy", to.PolicyID)
 }

@@ -1,10 +1,13 @@
 package workspace
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -130,5 +133,69 @@ func TestSweep(t *testing.T) {
 	m.Sweep()
 	if m.Len() != 0 {
 		t.Errorf("idle board must stop, have %d", m.Len())
+	}
+}
+
+// logBuffer is a log that can be read while boards write to it.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) take() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	defer b.buf.Reset()
+	return b.buf.String()
+}
+
+// The log says who did what, also when two people use one PagerDuty key.
+func TestLogSaysWho(t *testing.T) {
+	m, _ := newManager(t, nil)
+	log := &logBuffer{}
+	m.opt.Log = slog.New(auth.LogHandler(slog.NewTextHandler(log, nil)))
+	cred := auth.PDCredential{Token: "shared-key"}
+	alice := auth.User{Name: "Alice", Subject: "alice@example.com", ID: "1", Method: "oidc", PD: cred}
+	bob := auth.User{Name: "Bob", Subject: "bob@example.com", ID: "2", Method: "oidc", PD: cred}
+	get(m, &alice, true)
+	if out := log.take(); !strings.Contains(out, "board started") || strings.Contains(out, "user=") {
+		t.Errorf("nobody's own lines: %s", out)
+	}
+
+	group := ""
+	for _, c := range []struct {
+		user auth.User
+		path string // {group} = the group created last
+		form url.Values
+		want string // message, with what follows it up to the user
+	}{
+		{alice, "/groups", url.Values{"name": {"Disk"}, "pattern": {"disk*"}}, `"group created" .*name=Disk pattern=disk\*`},
+		{alice, "/groups/{group}", url.Values{"name": {"Disks"}, "pattern": {"disk*"}}, `"group updated" .*name=Disks pattern=disk\*`},
+		{alice, "/groups/{group}/delete", nil, `"group deleted" .*id=\w+ name=Disks pattern=disk\*`},
+		{bob, "/groups", url.Values{"name": {""}, "pattern": {""}}, `"create group" .*err=.+`},
+		{bob, "/incidents/Q1/acknowledge", nil, `"incident acknowledged" .*id=Q1 number=\d+`},
+		{alice, "/incidents/Q1/resolve", nil, `"incident resolved" .*id=Q1 number=\d+`},
+		{bob, "/incidents/bulk", url.Values{"action": {"resolve"}, "id": {"Q1"}}, `"bulk resolve" .*count=1 failed=0`},
+		{bob, "/incidents/bulk", url.Values{"action": {"resolve"}, "id": {"Q1"}}, `"incident resolved" .*id=Q1 number=\d+`},
+	} {
+		req := httptest.NewRequest("POST", strings.ReplaceAll(c.path, "{group}", group), strings.NewReader(c.form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		m.ServeHTTP(httptest.NewRecorder(), req.WithContext(auth.WithUser(req.Context(), c.user)))
+		out := log.take()
+		if !regexp.MustCompile(`(?m)msg=` + c.want + ` user=` + c.user.Subject + `$`).MatchString(out) {
+			t.Errorf("%s by %s: logged %s", c.path, c.user.Name, out)
+		}
+		if id := regexp.MustCompile(`"group created" .*? id=(\w+)`).FindStringSubmatch(out); id != nil {
+			group = id[1]
+		}
+		if strings.Contains(out, "shared-key") {
+			t.Errorf("%s: the PagerDuty key is in the log", c.path)
+		}
 	}
 }

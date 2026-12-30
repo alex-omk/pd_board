@@ -125,9 +125,11 @@ func (m *Manager) get(cred auth.PDCredential) (*entry, error) {
 	details := board.NewDetailsCache(client, detailsTTL)
 	oncall := board.NewOnCallCache(client, log)
 	teams := board.NewTeamsCache(client)
+	resolved := board.NewResolvedCache(client, log)
 	deps := board.Deps{
 		Snapshots: poller,
 		Details:   details,
+		Resolved:  resolved,
 		Settings:  m.opt.Settings,
 		OnCall:    oncall,
 		Teams:     teams,
@@ -145,7 +147,7 @@ func (m *Manager) get(cred auth.PDCredential) (*entry, error) {
 			return u.Key()
 		},
 	}
-	deps.Actions = board.NewIncidentActions(client, poller, details, log)
+	deps.Actions = board.NewIncidentActions(client, poller, details, resolved, log)
 	srv, err := board.NewServer(deps)
 	if err != nil {
 		return nil, err

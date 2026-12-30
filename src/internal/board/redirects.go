@@ -220,10 +220,10 @@ func (s *Server) handleRedirectCreate(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	rd, err := s.Redirects.api.Create(ctx, project, ch, by)
 	if err != nil {
-		s.redirectFailed(w, "create redirect", err)
+		s.redirectFailed(w, r, "create redirect", err)
 		return
 	}
-	s.Log.Info("redirect created", "id", rd.ID, "project", rd.Project, "to", rd.Email, "until", rd.Until, "by", by)
+	s.Log.InfoContext(ctx, "redirect created", "id", rd.ID, "project", rd.Project, "to", rd.Email, "until", rd.Until, "by", by)
 	s.Redirects.reload(ctx)
 	writeJSON(w, http.StatusOK, map[string]string{"id": rd.ID})
 }
@@ -248,10 +248,10 @@ func (s *Server) handleRedirectUpdate(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	rd, err := s.Redirects.api.Update(ctx, r.PathValue("id"), ch, by)
 	if err != nil {
-		s.redirectFailed(w, "change redirect", err)
+		s.redirectFailed(w, r, "change redirect", err)
 		return
 	}
-	s.Log.Info("redirect changed", "id", rd.ID, "project", rd.Project, "to", rd.Email, "until", rd.Until, "by", by)
+	s.Log.InfoContext(ctx, "redirect changed", "id", rd.ID, "project", rd.Project, "to", rd.Email, "until", rd.Until, "by", by)
 	s.Redirects.reload(ctx)
 	writeJSON(w, http.StatusOK, map[string]string{"id": rd.ID})
 }
@@ -266,10 +266,10 @@ func (s *Server) handleRedirectEnd(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := detached(r.Context(), redirectsTimeout)
 	defer cancel()
 	if err := s.Redirects.api.End(ctx, id); err != nil {
-		s.redirectFailed(w, "end redirect", err)
+		s.redirectFailed(w, r, "end redirect", err)
 		return
 	}
-	s.Log.Info("redirect ended", "id", id, "by", by)
+	s.Log.InfoContext(ctx, "redirect ended", "id", id, "by", by)
 	s.Redirects.reload(ctx)
 	writeJSON(w, http.StatusOK, map[string]string{"id": id})
 }
@@ -319,8 +319,8 @@ func parseLocal(v string, loc *time.Location) (time.Time, error) {
 	return t, err
 }
 
-func (s *Server) redirectFailed(w http.ResponseWriter, what string, err error) {
-	s.Log.Warn(what, "err", err)
+func (s *Server) redirectFailed(w http.ResponseWriter, r *http.Request, what string, err error) {
+	s.Log.WarnContext(r.Context(), what, "err", err)
 	writeError(w, redirectStatus(err), redirectErrText(err))
 }
 
@@ -393,7 +393,7 @@ func (s *Server) redirectBy(w http.ResponseWriter, r *http.Request, what string)
 		writeError(w, http.StatusForbidden, what+" redirects isn't available: "+noPDUserText)
 		return "", false
 	case err != nil:
-		s.Log.Warn("redirect: read the PagerDuty user", "err", err)
+		s.Log.WarnContext(r.Context(), "redirect: read the PagerDuty user", "err", err)
 		writeError(w, http.StatusBadGateway, "Couldn't read your PagerDuty user. Try again.")
 		return "", false
 	}

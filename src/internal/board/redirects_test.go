@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,7 +78,14 @@ func (f *fakeRedirector) Update(_ context.Context, id string, ch redirector.Chan
 	}
 	f.updated[id] = ch
 	f.by = append(f.by, by)
-	return redirector.Redirect{ID: id}, f.err
+	rd := redirector.Redirect{ID: id}
+	for _, p := range f.projects {
+		if p.Redirect != nil && p.Redirect.ID == id {
+			rd = *p.Redirect
+			rd.Email = cmp.Or(ch.Email, rd.Email)
+		}
+	}
+	return rd, f.err
 }
 
 func (f *fakeRedirector) End(_ context.Context, id string) error {
