@@ -6,6 +6,11 @@
 
 A web board for PagerDuty: all of your teams' open alerts on one page.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/board-dark.png">
+  <img alt="PD Board: open alerts, two groups and the on-call calendar" src="docs/board-light.png">
+</picture>
+
 - **Actions**: Acknowledge, Resolve, Reassign and Snooze, for one alert or several at once.
 - **Details**: click a row to see the incident's alerts, notes and timeline.
 - **History**: the Open | Resolved switch shows alerts resolved in the last 24 hours, 7 or 30 days.
@@ -17,7 +22,19 @@ Every user has their own groups, filters, tab order and time zone.
 
 ## Quick start
 
-You need Docker with Compose.
+```bash
+docker run -d --name pdboard -p 8080:8080 -v pdboard-data:/data \
+  -e BOARD_USERNAME=oncall -e BOARD_PASSWORD=change-me \
+  ghcr.io/alex-omk/pd_board:v0.1.2
+```
+
+Open <http://localhost:8080>, sign in with that username and password and enter your PagerDuty
+API key. If your PagerDuty account is in the EU, add `-e PD_API_URL=https://api.eu.pagerduty.com`.
+The newest version is in [Packages](https://github.com/alex-omk/pd_board/pkgs/container/pd_board).
+
+### Docker Compose
+
+Builds the board from the source code.
 
 1. Get the code and create `.env`:
 
@@ -136,3 +153,7 @@ cd src
 go test ./...
 set -a && source ../.env && set +a && go run ./cmd/pdboard
 ```
+
+---
+
+PD Board is an independent project, not affiliated with or endorsed by PagerDuty, Inc.

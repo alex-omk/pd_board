@@ -494,7 +494,7 @@ func TestResolvedBoard(t *testing.T) {
 		}
 	}
 	st.assignees = ""
-	if html := get("/?tab=g-" + disk.ID); !strings.Contains(html, `<span class="muted">open</span>`) || !strings.Contains(html, "group-edit") || !strings.Contains(html, "group-pop-tpl") || !strings.Contains(html, "/groups/"+disk.ID+"/delete") {
+	if html := get("/?groups=tabs&tab=g-" + disk.ID); !strings.Contains(html, `<span class="muted">open</span>`) || !strings.Contains(html, "group-edit") || !strings.Contains(html, "group-pop-tpl") || !strings.Contains(html, "/groups/"+disk.ID+"/delete") {
 		t.Error("the open board must keep the group's buttons")
 	}
 	st.items, st.mode = nil, modeTabs

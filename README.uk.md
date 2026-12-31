@@ -6,6 +6,11 @@
 
 Вебборда для PagerDuty: усі відкриті алерти ваших команд на одній сторінці.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/board-dark.png">
+  <img alt="PD Board: відкриті алерти, дві групи та календар чергувань" src="docs/board-light.png">
+</picture>
+
 - **Дії**: Acknowledge, Resolve, Reassign і Snooze для одного алерта або кількох одразу.
 - **Деталі**: клік по рядку показує алерти, нотатки та хронологію інциденту.
 - **Історія**: перемикач Open | Resolved показує алерти, закриті за 24 години, 7 або 30 днів.
@@ -17,7 +22,19 @@
 
 ## Швидкий старт
 
-Потрібен Docker з Compose.
+```bash
+docker run -d --name pdboard -p 8080:8080 -v pdboard-data:/data \
+  -e BOARD_USERNAME=oncall -e BOARD_PASSWORD=change-me \
+  ghcr.io/alex-omk/pd_board:v0.1.2
+```
+
+Відкрийте <http://localhost:8080>, увійдіть із цим іменем і паролем та введіть свій ключ API
+PagerDuty. Якщо ваш акаунт PagerDuty в ЄС, додайте `-e PD_API_URL=https://api.eu.pagerduty.com`.
+Найновіша версія є в [Packages](https://github.com/alex-omk/pd_board/pkgs/container/pd_board).
+
+### Docker Compose
+
+Збирає борду з вихідного коду.
 
 1. Завантажте код і створіть `.env`:
 
@@ -136,3 +153,7 @@ cd src
 go test ./...
 set -a && source ../.env && set +a && go run ./cmd/pdboard
 ```
+
+---
+
+PD Board — незалежний проєкт, не пов'язаний із компанією PagerDuty, Inc. і не схвалений нею.
