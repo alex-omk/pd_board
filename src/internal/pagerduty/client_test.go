@@ -127,7 +127,7 @@ func TestIncidentDetailEndpoints(t *testing.T) {
 		case "/incidents/Q1/notes":
 			w.Write([]byte(`{"notes":[{"id":"N1","content":"hi","user":{"summary":"u"}}]}`))
 		case "/incidents/Q1/log_entries":
-			if q.Get("is_overview") != "true" {
+			if q.Get("limit") != "100" || q.Get("is_overview") == "true" { // all of it: assignments and notifications too
 				t.Errorf("log query %s", r.URL.RawQuery)
 			}
 			w.Write([]byte(`{"log_entries":[{"id":"L1","type":"trigger_log_entry","summary":"Triggered"}],"more":false}`))
@@ -152,7 +152,7 @@ func TestIncidentDetailEndpoints(t *testing.T) {
 	if err != nil || len(notes) != 1 || notes[0].User.Summary != "u" {
 		t.Fatalf("notes = %+v %v", notes, err)
 	}
-	logs, more, err := c.ListIncidentLogEntries(ctx, "Q1", true)
+	logs, more, err := c.ListIncidentLogEntries(ctx, "Q1")
 	if err != nil || len(logs) != 1 || more || logs[0].Type != "trigger_log_entry" {
 		t.Fatalf("logs = %+v %v %v", logs, more, err)
 	}
@@ -416,5 +416,126 @@ func TestListIncidentsParallelPages(t *testing.T) {
 	got, err := NewClient(srv.URL, "k", srv.Client()).ListIncidents(t.Context(), ListIncidentsOptions{})
 	if err != nil || len(got) != total || got[0].ID != "Q000" || got[total-1].ID != "Q249" || calls.Load() != 3 {
 		t.Fatalf("got %d incidents (%v), %d calls, err %v", len(got), got[:min(2, len(got))], calls.Load(), err)
+	}
+}
+
+// ListResolvedIncidents reads from the last resolved incident back to since,
+// a few pages at a time, and no further.
+func TestListResolvedIncidents(t *testing.T) {
+	base := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	// One created every minute for two weeks and resolved ten minutes later,
+	// except that every 100th stayed open for five days.
+	all := make([]Incident, 0, 20000)
+	for i := 10; i < cap(all)+10; i++ {
+		inc := Incident{ID: "P" + strconv.Itoa(i), Status: StatusResolved, CreatedAt: base.Add(-time.Duration(i) * time.Minute)}
+		at := inc.CreatedAt.Add(10 * time.Minute)
+		if i%100 == 0 {
+			at = inc.CreatedAt.Add(5 * 24 * time.Hour)
+		}
+		if at.After(base) {
+			continue
+		}
+		inc.LastStatusChangeAt = at // the fallback for a missing resolved_at
+		if i%3 != 0 {
+			inc.ResolvedAt = &at
+		}
+		all = append(all, inc)
+	}
+	var calls, now, most atomic.Int32
+	var fail atomic.Value
+	fail.Store("")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		most.Store(max(most.Load(), now.Add(1)))
+		defer now.Add(-1)
+		q := r.URL.Query()
+		since, err1 := time.Parse(time.RFC3339, q.Get("since"))
+		until, err2 := time.Parse(time.RFC3339, q.Get("until"))
+		// All of the history at once makes PagerDuty time out.
+		if !slices.Equal(q["statuses[]"], []string{"resolved"}) || !slices.Equal(q["team_ids[]"], []string{"T1"}) || q.Get("limit") != "100" ||
+			q.Has("date_range") || err1 != nil || err2 != nil || until.Sub(since) > 30*24*time.Hour {
+			t.Errorf("unexpected query %s", r.URL.RawQuery)
+		}
+		if q.Get("since") == fail.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		offset, _ := strconv.Atoi(q.Get("offset"))
+		if offset+100 > 10000 {
+			t.Errorf("offset %d is past PagerDuty's limit", offset)
+		}
+		var in []Incident // the last created first
+		for _, inc := range all {
+			if !inc.CreatedAt.Before(since) && inc.CreatedAt.Before(until) {
+				in = append(in, inc)
+			}
+		}
+		if q.Get("sort_by") == "resolved_at:desc" {
+			slices.SortStableFunc(in, func(a, b Incident) int { return b.ResolvedTime().Compare(a.ResolvedTime()) })
+		} else if q.Get("sort_by") != "created_at:desc" {
+			t.Errorf("sort_by %s", q.Get("sort_by"))
+		}
+		in = in[min(offset, len(in)):]
+		json.NewEncoder(w).Encode(listIncidentsResponse{More: len(in) > 100, Incidents: in[:min(100, len(in))]})
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "secret", srv.Client())
+	day := 24 * time.Hour
+	ranges := func(back ...time.Duration) (out []TimeRange) { // "from … ago to … ago"
+		for i := 0; i+1 < len(back); i++ {
+			out = append(out, TimeRange{base.Add(-back[i+1]), base.Add(-back[i])})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name    string
+		since   time.Duration
+		created []TimeRange
+		more    bool
+		most    int32 // calls
+	}{
+		{"created in the period", day, ranges(0, day), false, 1 + 3*parallelPages},
+		{"created before it", day, ranges(day, 8*day, 15*day), false, 2},
+		{"a few pages", 4 * time.Hour, ranges(0, 4*time.Hour), false, 3},
+		{"both", 2 * day, ranges(0, 2*day, 9*day), false, 1 + 5*parallelPages + 1},
+		{"over the limit", 14 * day, ranges(0, 14*day), true, 100},
+	} {
+		calls.Store(0)
+		since := base.Add(-tc.since)
+		got, more, err := c.ListResolvedIncidents(t.Context(), []string{"T1"}, since, tc.created)
+		want := map[string]bool{}
+		for _, inc := range all {
+			for _, r := range tc.created {
+				if !inc.CreatedAt.Before(r.Since) && inc.CreatedAt.Before(r.Until) && !inc.ResolvedTime().Before(since) {
+					want[inc.ID] = true
+				}
+			}
+		}
+		n := len(want)
+		if tc.more {
+			n = 10000
+		}
+		if err != nil || more != tc.more || len(got) != n || n == 0 {
+			t.Errorf("%s: %d incidents, more %v, err %v; want %d, %v", tc.name, len(got), more, err, n, tc.more)
+		}
+		for _, inc := range got {
+			if !want[inc.ID] {
+				t.Fatalf("%s: %s doesn't belong here, or is here twice", tc.name, inc.ID)
+			}
+			delete(want, inc.ID)
+		}
+		if calls.Load() > tc.most {
+			t.Errorf("%s: %d calls, want at most %d", tc.name, calls.Load(), tc.most)
+		}
+	}
+	if most.Load() > parallelPages {
+		t.Errorf("%d requests at once", most.Load())
+	}
+
+	// One range fails: the others' incidents are there with the error.
+	created := ranges(0, day, 2*day)
+	fail.Store(created[1].Since.Format(time.RFC3339))
+	if got, _, err := c.ListResolvedIncidents(t.Context(), []string{"T1"}, base.Add(-2*day), created); err == nil || len(got) == 0 {
+		t.Errorf("half of it failed: %d incidents, err %v", len(got), err)
 	}
 }

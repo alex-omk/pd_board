@@ -47,7 +47,7 @@ func newTestActions(c *fakeStatusClient) (*IncidentActions, *Poller) {
 	p := NewPoller(countingLister{calls: make(chan struct{}, 10)}, pagerduty.ListIncidentsOptions{}, time.Hour, log)
 	p.Refresh(context.Background()) // snapshot = sample()
 	<-p.lister.(countingLister).calls
-	return NewIncidentActions(c, p, NewDetailsCache(&fakeFetcher{}, time.Minute), log), p
+	return NewIncidentActions(c, p, NewDetailsCache(&fakeFetcher{}, time.Minute), nil, log), p
 }
 
 func TestAcknowledgeChecksStatusFirst(t *testing.T) {

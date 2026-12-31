@@ -58,8 +58,10 @@ func (f *fakeFetcher) ListIncidentNotes(context.Context, string) ([]pagerduty.No
 	return []pagerduty.Note{{User: pagerduty.Reference{Summary: "carol"}, Content: "Restarted replica", CreatedAt: now}}, nil
 }
 
-func (f *fakeFetcher) ListIncidentLogEntries(context.Context, string, bool) ([]pagerduty.LogEntry, bool, error) {
+func (f *fakeFetcher) ListIncidentLogEntries(context.Context, string) ([]pagerduty.LogEntry, bool, error) {
 	return []pagerduty.LogEntry{
+		{Type: "notify_log_entry", Summary: "Notified bob", CreatedAt: now.Add(-2 * time.Hour)},
+		{Type: "assign_log_entry", Summary: "Assigned to bob", CreatedAt: now.Add(-2 * time.Hour)},
 		{Type: "trigger_log_entry", Summary: "Triggered through the API", CreatedAt: now.Add(-2 * time.Hour)},
 		{Type: "acknowledge_log_entry", Summary: "Acknowledged by bob", CreatedAt: now.Add(-30 * time.Minute)},
 	}, false, nil
@@ -87,7 +89,7 @@ func TestIncidentFragment(t *testing.T) {
 	for _, want := range []string{
 		"DB &lt;down&gt;", "#42", "P1", "billing-api", "Primary EP", "alice", "bob",
 		"CPU 99% on db-1", "sev-critical", "Dashboard", "db-1", `&#34;cpu&#34;: 99`, "line1\nline2",
-		"Restarted replica", "carol", "Acknowledged by bob", "tl-trigger", "Showing the latest 1 alerts",
+		"Restarted replica", "carol", "Acknowledged by bob", "tl-trigger", "tl-assign", "Assigned to bob", "tl-notify", "Notified bob", "Showing the latest 1 alerts",
 		"Open in PagerDuty",
 	} {
 		if !strings.Contains(html, want) {

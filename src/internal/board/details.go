@@ -12,7 +12,7 @@ type DetailsFetcher interface {
 	GetIncident(ctx context.Context, id string) (pagerduty.Incident, error)
 	ListIncidentAlerts(ctx context.Context, id string) ([]pagerduty.Alert, bool, error)
 	ListIncidentNotes(ctx context.Context, id string) ([]pagerduty.Note, error)
-	ListIncidentLogEntries(ctx context.Context, id string, overview bool) ([]pagerduty.LogEntry, bool, error)
+	ListIncidentLogEntries(ctx context.Context, id string) ([]pagerduty.LogEntry, bool, error)
 }
 
 // Details is everything shown in the incident modal. Errors of the secondary
@@ -60,7 +60,7 @@ func (c *DetailsCache) Get(ctx context.Context, id string) (Details, error) {
 	wg.Go(func() { d.Incident, incErr = c.f.GetIncident(ctx, id) })
 	wg.Go(func() { d.Alerts, d.AlertsMore, d.AlertsErr = c.f.ListIncidentAlerts(ctx, id) })
 	wg.Go(func() { d.Notes, d.NotesErr = c.f.ListIncidentNotes(ctx, id) })
-	wg.Go(func() { d.Log, d.LogMore, d.LogErr = c.f.ListIncidentLogEntries(ctx, id, true) })
+	wg.Go(func() { d.Log, d.LogMore, d.LogErr = c.f.ListIncidentLogEntries(ctx, id) })
 	wg.Wait()
 	if incErr != nil {
 		return Details{}, incErr

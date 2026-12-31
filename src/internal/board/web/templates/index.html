@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <noscript><meta http-equiv="refresh" content="{{.RefreshSeconds}}"></noscript>
-  <title>PD Board · {{.ActiveLabel}}</title>
+  <title>PD Board · {{if .Resolved}}Resolved · {{end}}{{.ActiveLabel}}</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
-<body class="board" data-refresh="{{.RefreshSeconds}}" data-tab="{{.ActiveTab}}" data-tz="{{.TimeZone}}" data-tz-auto="{{.TZAuto}}">
+<body class="board" data-refresh="{{.RefreshSeconds}}" data-tab="{{.ActiveTab}}"{{if .Resolved}} data-view="resolved"{{end}}{{if .ReadyURL}} data-ready="{{.ReadyURL}}"{{end}} data-tz="{{.TimeZone}}" data-tz-auto="{{.TZAuto}}">
 <header class="top">
   <div class="top-left">
   <h1>PD Board</h1>
@@ -29,7 +29,7 @@
     </template>
   </span>
   {{end}}
-  {{if .ShowOpen}}<span class="open-total" title="Open incidents in all tabs"><span class="open-n">{{.Open}}</span> <span class="muted">open</span></span>{{end}}
+  {{if .ShowInAll}}<span class="board-total" title="{{if .Resolved}}Incidents resolved in the last {{.Period}}{{else}}Open incidents{{end}}, in all tabs"><span class="board-n">{{.InAll}}</span> <span class="muted">{{if .Resolved}}resolved{{else}}open{{end}}</span></span>{{end}}
   </div>
   <div class="top-status">
     <span class="updated">{{if .UpdatedAt}}Updated {{.UpdatedAt}} {{end}}<span class="tz-wrap"><button type="button" class="tz-btn" aria-haspopup="dialog" aria-expanded="false" title="Time zone{{if .TZAuto}}: Auto (browser){{end}}">{{template "icon-world"}}{{.TimeZone}}{{template "icon-chevron-down"}}</button></span></span>
@@ -61,10 +61,28 @@
 </div>
 {{end}}
 
+{{if .ViewSwitch}}
+<div class="board-view">
+  <span class="seg" role="group" aria-label="Incidents to show">
+    <a href="{{.OpenURL}}" class="seg-opt{{if not .Resolved}} on{{end}}"{{if not .Resolved}} aria-current="true"{{end}}>Open</a>
+    <a href="{{.ResolvedURL}}" class="seg-opt{{if .Resolved}} on{{end}}"{{if .Resolved}} aria-current="true"{{end}}>Resolved</a>
+  </span>
+  {{if .Resolved}}
+  <span class="view-period">
+    <span class="muted">Resolved in</span>
+    <span class="seg" role="group" aria-label="Resolved in the last">
+      {{range .Periods}}<a href="{{.URL}}" class="seg-opt{{if .On}} on{{end}}"{{if .On}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
+    </span>
+  </span>
+  {{if .LoadNote}}<span class="muted load-note" role="status">{{if .ReadyURL}}<span class="spin">{{template "icon-refresh"}}</span>{{end}}{{.LoadNote}}</span>{{end}}
+  {{end}}
+</div>
+{{end}}
+
 <div class="tabbar">
 <nav class="tabs" aria-label="Incident tabs">
   {{range .Tabs}}
-  {{if .GroupID}}
+  {{if and .GroupID (not $.Resolved)}}
   <span class="tab-group{{if .Active}} active{{end}}" data-tab-key="{{.Key}}" draggable="true">
     <a href="{{.URL}}" class="tab tab-{{.Key}}{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}} title="Pattern: {{.Pattern}}" draggable="false">
       {{.Label}} <span class="count{{if .HighN}} has-high{{end}}" data-high="{{.HighN}}">{{.Count}}</span>
@@ -76,8 +94,8 @@
     </form>
   </span>
   {{else}}
-  <a href="{{.URL}}" class="tab tab-{{.Key}}{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}} data-tab-key="{{.Key}}" draggable="true">
-    {{.Label}} <span class="count">{{.Count}}</span>
+  <a href="{{.URL}}" class="tab tab-{{.Key}}{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}} data-tab-key="{{.Key}}"{{if .GroupID}} title="Pattern: {{.Pattern}}"{{end}} draggable="true">
+    {{.Label}} <span class="count">{{if and $.Loading $.Resolved}}…{{else}}{{.Count}}{{end}}</span>
   </a>
   {{end}}
   {{end}}
@@ -95,7 +113,9 @@
 <div class="layout{{if or .Redirects .OnCall .OnCallURL}} with-side{{end}}">
 <main>
 {{if .Loading}}
-  <p class="empty">{{if .Err}}No data yet.{{else}}Loading incidents from PagerDuty…{{end}}</p>
+  <p class="empty">{{if .ReadyURL}}<span class="spin">{{template "icon-refresh"}}</span>{{end}}{{if and .Err (not .ReadyURL)}}No data yet.{{else}}Loading {{if .Resolved}}resolved {{end}}incidents from PagerDuty…{{end}}</p>
+{{else if and (not .Rows) .Resolved}}
+  <p class="empty">Nothing here was resolved in the last {{.Period}}.</p>
 {{else if and (not .Rows) (not .Assignee.Active)}}
   <p class="empty">No open incidents here.</p>
 {{else}}
@@ -133,6 +153,7 @@
             <span class="group-count{{if .HasHigh}} has-high{{end}}">{{len .Members}} {{if eq (len .Members) 1}}incident{{else}}incidents{{end}}</span>
             <span class="group-pattern">{{.Pattern}}</span>
           </div>
+          {{if not $.Resolved}}
           <div class="row-actions">
             {{if $.ActionsEnabled}}
             <button type="button" class="act act-ack group-act" data-action="acknowledge"{{if not .AckN}} disabled{{end}}>{{template "icon-check"}}<span class="act-label">Acknowledge</span> <span class="bulk-n">{{.AckN}}</span></button>
@@ -146,9 +167,15 @@
               <button type="submit" class="act act-group" title="Delete the group; its incidents become normal rows">{{template "icon-x"}}Ungroup</button>
             </form>
           </div>
+          {{end}}
         </td>
-        <td class="created"><span class="age">{{.Latest}}</span></td>
+        <td class="created"{{if $.Resolved}} data-label="Created"{{end}}><span class="age">{{.Latest}}</span></td>
+        {{if $.Resolved}}
+        <td class="created" data-label="Resolved"><span class="age">{{.LatestResolved}}</span></td>
+        <td class="assignees" data-label="Resolved by"><span>{{or .ResolvedBy "—"}}</span></td>
+        {{else}}
         <td class="assignees">{{if .Assigned}}<span>{{.Assigned}}</span>{{else}}<span class="muted">Unassigned</span>{{end}}</td>
+        {{end}}
       </tr>
       {{range .Members}}{{template "incident-row" rowCtx . $}}{{end}}
     {{end}}{{else}}{{template "incident-row" rowCtx .Row $}}{{end}}
@@ -174,7 +201,7 @@
   {{end}}
   {{if .Total}}
   <nav class="pager" aria-label="Pages">
-    <span class="muted">{{.From}}–{{.To}} of {{.Total}}</span>
+    <span class="muted">{{.From}}–{{.To}} of {{.Total}}{{if .More}} · older ones are left out: PagerDuty returns 10,000 at most{{end}}</span>
     <span class="pager-right">
       <label class="pager-size"><span class="muted">Rows per page</span>
         <select class="page-size" aria-label="Rows per page">
@@ -218,6 +245,7 @@
         <td><span class="urgency urgency-{{.Urgency}}">{{.Urgency}}</span></td>
         <td class="title">
           <div><span class="title-text">{{.Title}}</span>{{if .Number}}<span class="num">#{{.Number}}</span>{{end}}</div>
+          {{if or (not $p.Resolved) .InGroup}}
           <div class="row-actions">
             {{if eq .Status "acknowledged"}}
             <span class="acked">{{template "icon-check"}}Acked{{template "until" .}}</span>
@@ -243,18 +271,28 @@
             <a class="act act-ingroup" href="{{.InGroupURL}}" title="Open group {{.InGroup}}">{{template "icon-group"}}<span class="act-label">{{.InGroup}}</span></a>
             {{end}}
           </div>
+          {{end}}
         </td>
-        <td class="created">
+        <td class="created"{{if $p.Resolved}} data-label="Created"{{end}}>
           <time datetime="{{.CreatedISO}}">{{.Created}}</time>
           <span class="age">{{.Age}}</span>
         </td>
+        {{if $p.Resolved}}
+        <td class="created" data-label="Resolved">
+          <time datetime="{{.ResolvedISO}}">{{.Resolved}}</time>
+          <span class="age">{{.ResolvedAfter}}</span>
+        </td>
+        <td class="assignees" data-label="Resolved by"><span>{{or .ResolvedBy "—"}}</span></td>
+        {{else}}
         <td class="assignees">
           {{range .Assignees}}<span>{{.Name}}</span>{{else}}<span class="muted">Unassigned</span>{{end}}
         </td>
+        {{end}}
       </tr>{{end}}{{end}}
 {{/* When PagerDuty triggers an acknowledged incident again (row and modal). */}}
 {{define "until"}}{{if .Until}}<span class="until" title="PagerDuty triggers it again at this time"> · until <time datetime="{{.UntilISO}}">{{.Until}}</time></span>{{end}}{{end}}
 
+{{if not .Resolved}}
 <template id="group-pop-tpl">
   <form class="group-pop" method="post" action="/groups" autocomplete="off">
     <input type="hidden" name="back" value="{{.Self}}">
@@ -272,6 +310,7 @@
     </div>
   </form>
 </template>
+{{end}}
 
 {{if .ActionsEnabled}}
 <template id="snooze-pop-tpl">

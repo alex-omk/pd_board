@@ -26,6 +26,11 @@ type Snapshot struct {
 	UpdatedAt time.Time // last successful refresh; zero until the first one
 	Err       error     // error of the last attempt, nil if it succeeded
 	ErrAt     time.Time
+
+	// Lists of resolved incidents only:
+	More    bool // PagerDuty has more than it returns
+	Partial bool // some created before the period may be missing
+	Pending bool // the list is on its way: this is what there was before it
 }
 
 // Poller periodically fetches open incidents and keeps the latest Snapshot.

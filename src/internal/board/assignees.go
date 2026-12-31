@@ -223,8 +223,14 @@ func (s *Server) handleAssignees(w http.ResponseWriter, r *http.Request) {
 		v = string(b)
 	}
 	if err := s.Settings(r).SetAssignees(v); err != nil {
+		s.Log.WarnContext(r.Context(), "change assignee filter", "err", err)
 		writeError(w, http.StatusBadRequest, "Couldn't save the filter: "+err.Error())
 		return
 	}
+	var who []string
+	for _, p := range picks {
+		who = append(who, cmp.Or(p.Name, p.ID))
+	}
+	s.Log.InfoContext(r.Context(), "assignee filter changed", "assignees", cmp.Or(strings.Join(who, ", "), "everyone"))
 	writeJSON(w, http.StatusOK, map[string]int{"active": len(picks)})
 }

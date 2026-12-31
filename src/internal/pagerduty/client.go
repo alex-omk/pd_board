@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,6 +104,9 @@ type ListIncidentsOptions struct {
 	// DateRangeAll ignores since/until. Without it PagerDuty only returns
 	// incidents from the last month, which would hide old open incidents.
 	DateRangeAll bool
+	// Created limits the list to incidents created in this range (at most 6
+	// months); zero = no limit.
+	Created TimeRange
 }
 
 func (o ListIncidentsOptions) values() url.Values {
@@ -115,6 +119,9 @@ func (o ListIncidentsOptions) values() url.Values {
 	}
 	if o.DateRangeAll {
 		q.Set("date_range", "all")
+	} else if !o.Created.Until.IsZero() {
+		q.Set("since", o.Created.Since.UTC().Format(time.RFC3339))
+		q.Set("until", o.Created.Until.UTC().Format(time.RFC3339))
 	}
 	return q
 }
@@ -128,23 +135,43 @@ type listIncidentsResponse struct {
 // parallelPages is how many incident pages are fetched at once.
 const parallelPages = 6
 
+// incidentPage fetches one page of the incidents matching opts; total asks
+// PagerDuty to count them too.
+func (c *Client) incidentPage(ctx context.Context, opts ListIncidentsOptions, offset int, total bool) (listIncidentsResponse, error) {
+	q := opts.values()
+	q.Set("limit", strconv.Itoa(pageLimit))
+	q.Set("offset", strconv.Itoa(offset))
+	if total {
+		q.Set("total", "true")
+	}
+	var page listIncidentsResponse
+	err := c.get(ctx, "/incidents", q, &page)
+	return page, err
+}
+
+// incidentPages fetches n pages starting at offset, as many at a time as sem
+// has room for, and returns them in order.
+func (c *Client) incidentPages(ctx context.Context, opts ListIncidentsOptions, offset, n int, sem chan struct{}) ([]listIncidentsResponse, error) {
+	pages := make([]listIncidentsResponse, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			pages[i], errs[i] = c.incidentPage(ctx, opts, offset+i*pageLimit, false)
+		})
+	}
+	wg.Wait()
+	return pages, errors.Join(errs...)
+}
+
 // ListIncidents fetches every incident matching opts, following pagination.
 func (c *Client) ListIncidents(ctx context.Context, opts ListIncidentsOptions) ([]Incident, error) {
-	fetch := func(offset int, total bool) (listIncidentsResponse, error) {
-		q := opts.values()
-		q.Set("limit", strconv.Itoa(pageLimit))
-		q.Set("offset", strconv.Itoa(offset))
-		if total {
-			q.Set("total", "true")
-		}
-		var page listIncidentsResponse
-		err := c.get(ctx, "/incidents", q, &page)
-		return page, err
-	}
 	// The first page also says how many there are; the rest is fetched a
 	// few pages at a time (thousands of incidents would take a minute one
 	// page after another).
-	first, err := fetch(0, true)
+	first, err := c.incidentPage(ctx, opts, 0, true)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +185,7 @@ func (c *Client) ListIncidents(ctx context.Context, opts ListIncidentsOptions) (
 			if offset+pageLimit > offsetWindow {
 				return nil, fmt.Errorf("pagerduty: more than %d incidents match; narrow the filters", offsetWindow)
 			}
-			page, err := fetch(offset, false)
+			page, err := c.incidentPage(ctx, opts, offset, false)
 			if err != nil {
 				return nil, err
 			}
@@ -171,29 +198,15 @@ func (c *Client) ListIncidents(ctx context.Context, opts ListIncidentsOptions) (
 	if total > offsetWindow {
 		return nil, fmt.Errorf("pagerduty: %d incidents match, more than %d; narrow the filters", total, offsetWindow)
 	}
-	pages := (total + pageLimit - 1) / pageLimit
-	results := make([][]Incident, pages)
-	results[0] = first.Incidents
-	errs := make([]error, pages)
-	sem := make(chan struct{}, parallelPages)
-	var wg sync.WaitGroup
-	for i := 1; i < pages; i++ {
-		wg.Go(func() {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			page, err := fetch(i*pageLimit, false)
-			results[i], errs[i] = page.Incidents, err
-		})
-	}
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
+	rest, err := c.incidentPages(ctx, opts, pageLimit, (total+pageLimit-1)/pageLimit-1, make(chan struct{}, parallelPages))
+	if err != nil {
 		return nil, err
 	}
 	// Incidents created during the fetch shift the pages: drop duplicates.
 	seen := make(map[string]bool, total)
 	all := make([]Incident, 0, total)
-	for _, page := range results {
-		for _, inc := range page {
+	for _, page := range append([]listIncidentsResponse{first}, rest...) {
+		for _, inc := range page.Incidents {
 			if !seen[inc.ID] {
 				seen[inc.ID] = true
 				all = append(all, inc)
@@ -201,6 +214,69 @@ func (c *Client) ListIncidents(ctx context.Context, opts ListIncidentsOptions) (
 		}
 	}
 	return all, nil
+}
+
+// TimeRange is Since ≤ t < Until.
+type TimeRange struct{ Since, Until time.Time }
+
+// ListResolvedIncidents fetches the incidents of the given teams (nil = all)
+// that were created in one of the ranges and resolved at since or later. Its
+// own since/until are about when an incident was created (PagerDuty can't
+// filter by when it was resolved), and going through all of the history takes
+// PagerDuty minutes: keep the ranges small. more: some range has over 10,000
+// of them, the API's limit, and the rest is left out. With an error the list
+// holds what the other ranges returned.
+func (c *Client) ListResolvedIncidents(ctx context.Context, teamIDs []string, since time.Time, created []TimeRange) (list []Incident, more bool, err error) {
+	lists := make([][]Incident, len(created))
+	mores := make([]bool, len(created))
+	errs := make([]error, len(created))
+	sem := make(chan struct{}, parallelPages) // for all ranges together
+	var wg sync.WaitGroup
+	for i, r := range created {
+		wg.Go(func() { lists[i], mores[i], errs[i] = c.resolvedIn(ctx, teamIDs, since, r, sem) })
+	}
+	wg.Wait()
+	seen := map[string]bool{} // incidents resolved during the fetch shift the pages
+	for _, l := range lists {
+		for _, inc := range l {
+			if !seen[inc.ID] {
+				seen[inc.ID] = true
+				list = append(list, inc)
+			}
+		}
+	}
+	return list, slices.Contains(mores, true), errors.Join(errs...)
+}
+
+// resolvedIn is ListResolvedIncidents for one range.
+func (c *Client) resolvedIn(ctx context.Context, teamIDs []string, since time.Time, created TimeRange, sem chan struct{}) (list []Incident, more bool, err error) {
+	opts := ListIncidentsOptions{Statuses: []string{StatusResolved}, TeamIDs: teamIDs, SortBy: "created_at:desc", Created: created}
+	if created.Since.Before(since) { // most were resolved too early: read from the last resolved one and stop at those
+		opts.SortBy = "resolved_at:desc"
+	}
+	// One page is often enough; if not, more and more come at a time, so few
+	// are asked for in vain.
+	for offset, n := 0, 1; offset < offsetWindow; offset, n = offset+n*pageLimit, min(2*n, parallelPages) {
+		n = min(n, (offsetWindow-offset)/pageLimit)
+		pages, err := c.incidentPages(ctx, opts, offset, n, sem)
+		if err != nil {
+			return list, false, err
+		}
+		for _, page := range pages {
+			older := false
+			for _, inc := range page.Incidents {
+				if inc.ResolvedTime().Before(since) {
+					older = true
+				} else {
+					list = append(list, inc)
+				}
+			}
+			if (older && opts.SortBy == "resolved_at:desc") || !page.More || len(page.Incidents) == 0 {
+				return list, false, nil
+			}
+		}
+	}
+	return list, true, nil
 }
 
 // GetIncident fetches a single incident by ID.
@@ -234,9 +310,10 @@ func (c *Client) ListIncidentNotes(ctx context.Context, id string) ([]Note, erro
 }
 
 // ListIncidentLogEntries returns the first page (up to 100) of the incident
-// timeline. With overview set, PagerDuty returns only the important changes.
-func (c *Client) ListIncidentLogEntries(ctx context.Context, id string, overview bool) (entries []LogEntry, more bool, err error) {
-	q := url.Values{"limit": {strconv.Itoa(pageLimit)}, "is_overview": {strconv.FormatBool(overview)}}
+// timeline, with who it was assigned to and who was notified (PagerDuty leaves
+// those out with is_overview=true).
+func (c *Client) ListIncidentLogEntries(ctx context.Context, id string) (entries []LogEntry, more bool, err error) {
+	q := url.Values{"limit": {strconv.Itoa(pageLimit)}}
 	var resp struct {
 		LogEntries []LogEntry `json:"log_entries"`
 		More       bool       `json:"more"`

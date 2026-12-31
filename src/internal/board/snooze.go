@@ -60,7 +60,7 @@ func (s *Server) handleSnooze(w http.ResponseWriter, r *http.Request) {
 		return res
 	})
 
-	replyBatch(s, w, "snooze", results, "for", d)
+	replyBatch(s, w, r, "snooze", results, "for", d)
 }
 
 // untilOf is when an incident is triggered again (its snooze or the

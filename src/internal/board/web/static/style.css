@@ -173,6 +173,7 @@ a { color: inherit; }
 .col-urgency { width: 96px; }
 .col-created { width: 170px; }
 .col-assignee { width: 22%; }
+.col-resolver { width: 16%; }
 
 .urgency, .status, .priority, .sev {
   display: inline-block;
@@ -198,6 +199,9 @@ a { color: inherit; }
   .incidents, .incidents tbody, .incidents tr, .incidents td { display: block; width: 100%; }
   .incidents tr { border-bottom: 1px solid var(--border); padding: 8px 0; }
   .incidents td { border: 0; padding: 4px 12px; }
+  /* Two dates and a name: without the column headers they need their names. */
+  .incidents td[data-label] { display: flex; align-items: baseline; gap: 8px; }
+  .incidents td[data-label]::before { content: attr(data-label); flex: none; width: 84px; color: var(--muted); font-size: 12px; }
 }
 
 /* ---------- Incident modal ---------- */
@@ -488,9 +492,10 @@ tr.row.leaving { opacity: 0; transition: opacity .2s; }
 }
 .toast.error { background: var(--err-bg); color: var(--err-fg); }
 
-.act.refreshing .icon { animation: spin .9s linear infinite; }
+.act.refreshing .icon, .spin .icon { animation: spin .9s linear infinite; }
+.spin { display: inline-flex; margin-right: 6px; vertical-align: -2px; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .act.refreshing .icon { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .act.refreshing .icon, .spin .icon { animation: none; } }
 
 
 /* ---------- Group tabs and the Group popup ---------- */
@@ -632,7 +637,13 @@ body.has-selection .toast { bottom: 84px; }
 
 /* ---------- Groups: Tabs | Rows switch and group rows ---------- */
 
-.group-mode { display: flex; align-items: center; justify-content: flex-start; gap: 8px; margin: 0 0 12px; font-size: 12px; }
+.group-mode, .board-view { display: flex; align-items: center; justify-content: flex-start; gap: 8px; margin: 0 0 12px; font-size: 12px; }
+/* Open | Resolved, then how far back the resolved ones go. */
+.board-view { flex-wrap: wrap; gap: 8px 12px; }
+.view-period, .load-note { display: inline-flex; align-items: center; gap: 8px; }
+.load-note .spin { margin: 0; }
+.view-period::before { content: ""; width: 1px; height: 18px; margin-right: 4px; background: var(--act-border); }
+@media (max-width: 720px) { .view-period::before { display: none; } } /* the period has its own line there */
 .seg { display: inline-flex; border: 1px solid var(--act-border); border-radius: 6px; overflow: hidden; }
 .seg-opt {
   display: inline-flex;
@@ -907,8 +918,8 @@ body.board > .layout { margin-bottom: 24px; }
 /* ---------- Team picker and "N open" next to the title ---------- */
 
 .top-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-.open-total { white-space: nowrap; }
-.open-n { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.board-total { white-space: nowrap; }
+.board-n { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .team-wrap { position: relative; display: inline-block; }
 .team-btn {
   display: inline-flex;

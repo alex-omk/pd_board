@@ -28,14 +28,15 @@ type StatusClient interface {
 // PagerDuty and makes the board reflect it right away instead of waiting for
 // the next poll.
 type IncidentActions struct {
-	client  StatusClient
-	poller  *Poller
-	details *DetailsCache
-	log     *slog.Logger
+	client   StatusClient
+	poller   *Poller
+	details  *DetailsCache
+	resolved *ResolvedCache // nil = no lists of resolved incidents
+	log      *slog.Logger
 }
 
-func NewIncidentActions(client StatusClient, poller *Poller, details *DetailsCache, log *slog.Logger) *IncidentActions {
-	return &IncidentActions{client: client, poller: poller, details: details, log: log}
+func NewIncidentActions(client StatusClient, poller *Poller, details *DetailsCache, resolved *ResolvedCache, log *slog.Logger) *IncidentActions {
+	return &IncidentActions{client: client, poller: poller, details: details, resolved: resolved, log: log}
 }
 
 // Acknowledge first reads the incident's current status: since 2025-09-18
@@ -49,11 +50,11 @@ func (a *IncidentActions) Acknowledge(ctx context.Context, id string) (err error
 	}
 	switch current.Status {
 	case pagerduty.StatusResolved:
-		a.log.Info("acknowledge skipped: incident already resolved", "id", id, "number", current.IncidentNumber)
-		a.removeFromBoard(id)
+		a.log.InfoContext(ctx, "acknowledge skipped: incident already resolved", "id", id, "number", current.IncidentNumber)
+		a.removeFromBoard(current)
 		return ErrAlreadyResolved
 	case pagerduty.StatusAcknowledged:
-		a.log.Info("acknowledge skipped: incident already acknowledged", "id", id, "number", current.IncidentNumber)
+		a.log.InfoContext(ctx, "acknowledge skipped: incident already acknowledged", "id", id, "number", current.IncidentNumber)
 		a.updateBoard(current)
 		return nil
 	}
@@ -62,7 +63,7 @@ func (a *IncidentActions) Acknowledge(ctx context.Context, id string) (err error
 	if err != nil {
 		return err
 	}
-	a.log.Info("incident acknowledged", "id", id, "number", inc.IncidentNumber)
+	a.log.InfoContext(ctx, "incident acknowledged", "id", id, "number", inc.IncidentNumber)
 	a.updateBoard(inc)
 	return nil
 }
@@ -76,16 +77,17 @@ func (a *IncidentActions) Resolve(ctx context.Context, id string) (err error) {
 		return err
 	}
 	if current.Status == pagerduty.StatusResolved {
-		a.log.Info("resolve skipped: incident already resolved", "id", id, "number", current.IncidentNumber)
-		a.removeFromBoard(id)
+		a.log.InfoContext(ctx, "resolve skipped: incident already resolved", "id", id, "number", current.IncidentNumber)
+		a.removeFromBoard(current)
 		return nil
 	}
 	inc, err := a.client.SetIncidentStatus(ctx, id, pagerduty.StatusResolved)
 	if err != nil {
 		return err
 	}
-	a.log.Info("incident resolved", "id", id, "number", inc.IncidentNumber)
-	a.removeFromBoard(id)
+	a.log.InfoContext(ctx, "incident resolved", "id", id, "number", inc.IncidentNumber)
+	inc.ID = id
+	a.removeFromBoard(inc)
 	return nil
 }
 
@@ -99,15 +101,15 @@ func (a *IncidentActions) Reassign(ctx context.Context, id string, to pagerduty.
 		return pagerduty.Incident{}, err
 	}
 	if current.Status == pagerduty.StatusResolved {
-		a.log.Info("reassign skipped: incident already resolved", "id", id, "number", current.IncidentNumber)
-		a.removeFromBoard(id)
+		a.log.InfoContext(ctx, "reassign skipped: incident already resolved", "id", id, "number", current.IncidentNumber)
+		a.removeFromBoard(current)
 		return current, ErrAlreadyResolved
 	}
 	inc, err = a.client.ReassignIncident(ctx, id, to)
 	if err != nil {
 		return pagerduty.Incident{}, err
 	}
-	a.log.Info("incident reassigned", "id", id, "number", inc.IncidentNumber, "users", to.UserIDs, "policy", to.PolicyID)
+	a.log.InfoContext(ctx, "incident reassigned", "id", id, "number", inc.IncidentNumber, "users", to.UserIDs, "policy", to.PolicyID)
 	a.updateBoard(inc)
 	return inc, nil
 }
@@ -123,11 +125,11 @@ func (a *IncidentActions) Snooze(ctx context.Context, id string, d time.Duration
 	}
 	switch current.Status {
 	case pagerduty.StatusResolved:
-		a.log.Info("snooze skipped: incident already resolved", "id", id, "number", current.IncidentNumber)
-		a.removeFromBoard(id)
+		a.log.InfoContext(ctx, "snooze skipped: incident already resolved", "id", id, "number", current.IncidentNumber)
+		a.removeFromBoard(current)
 		return current, ErrAlreadyResolved
 	case pagerduty.StatusTriggered:
-		a.log.Info("snooze skipped: incident not acknowledged", "id", id, "number", current.IncidentNumber)
+		a.log.InfoContext(ctx, "snooze skipped: incident not acknowledged", "id", id, "number", current.IncidentNumber)
 		a.updateBoard(current)
 		return current, ErrNotAcknowledged
 	}
@@ -135,7 +137,7 @@ func (a *IncidentActions) Snooze(ctx context.Context, id string, d time.Duration
 	if err != nil {
 		return pagerduty.Incident{}, err
 	}
-	a.log.Info("incident snoozed", "id", id, "number", inc.IncidentNumber, "for", d, "until", inc.TriggersAgainAt())
+	a.log.InfoContext(ctx, "incident snoozed", "id", id, "number", inc.IncidentNumber, "for", d, "until", inc.TriggersAgainAt())
 	a.updateBoard(inc)
 	return inc, nil
 }
@@ -161,8 +163,11 @@ func (a *IncidentActions) updateBoard(inc pagerduty.Incident) {
 	a.poller.RefreshSoon()
 }
 
-func (a *IncidentActions) removeFromBoard(id string) {
-	a.poller.RemoveIncident(id)
-	a.details.Invalidate(id)
+// removeFromBoard: the incident is resolved, so it leaves the open ones and
+// joins the resolved ones.
+func (a *IncidentActions) removeFromBoard(inc pagerduty.Incident) {
+	a.poller.RemoveIncident(inc.ID)
+	a.resolved.Add(inc)
+	a.details.Invalidate(inc.ID)
 	a.poller.RefreshSoon()
 }

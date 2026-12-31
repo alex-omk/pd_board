@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ["v*"] # v1.2.3 on main builds and publishes the image: v1.2.3, v1.2, sha-<commit>
+    tags: ["v*"] # v1.2.3 on main builds and publishes the image: v1.2.3, sha-<commit>
   pull_request:
   workflow_dispatch:
 
@@ -115,7 +115,6 @@ jobs:
           tags: |
             type=sha,format=short
             type=semver,pattern=v{{version}}
-            type=semver,pattern=v{{major}}.{{minor}}
 
       - name: Build for the smoke test
         uses: docker/build-push-action@v7
